@@ -92,3 +92,16 @@ Stop: type `shutdown` at `pxh>`.
 | A4 | `source /opt/ros/jazzy/setup.bash` | "Sourcing" adds ROS to the current terminal's PATH and environment. Every new terminal needs it (we will do it inside our launch scripts rather than editing `~/.bashrc`). |
 
 Task A result: ROS 2 Jazzy (`ros-jazzy-desktop` 0.11.0), colcon (`ros-dev-tools`), `ros-jazzy-ros-gz` 1.0.24, Gazebo Harmonic gz-harmonic 1.0.0 unchanged, Python 3.12.3. No errors during install.
+
+## Task B: Micro XRCE-DDS Agent + PX4 topics in ROS 2
+| # | Command | Why |
+|---|---------|-----|
+| B1 | `mkdir -p ~/ares/src_deps && cd ~/ares/src_deps && git clone -b v2.4.3 https://github.com/eProsima/Micro-XRCE-DDS-Agent.git` | Get the agent at **v2.4.3**. PX4 v1.17's client is Micro XRCE-DDS v2.x and is NOT compatible with the newest v3.x agent (PX4 docs warning). |
+| B2 | `cd Micro-XRCE-DDS-Agent && mkdir build && cd build && cmake .. && make -j8` | Build the agent (downloads/builds its own Fast DDS + Micro-CDR dependencies). No errors, exit 0. |
+| B3 | `sudo make install` then `sudo ldconfig /usr/local/lib/` (run by user) | PX4 docs method: put `MicroXRCEAgent` on the PATH (`/usr/local/bin`) and refresh the shared-library cache. |
+| B4 | `MicroXRCEAgent udp4 -p 8888` | Start the agent. PX4 SITL's built-in client automatically connects to UDP port 8888 on localhost and the agent turns PX4's internal (uORB) topics into ROS 2 topics. |
+| B5 | start sim (`make px4_sitl gz_x500`), then `source /opt/ros/jazzy/setup.bash && ros2 topic list` | Check the connection. PX4 log shows `uxrce_dds_client successfully created ... data writer`; the agent log shows `datawriter created`. |
+
+Result: **65 `/fmu/...` topics** appeared with no fixes needed. `/fmu/in/*` = messages we send TO PX4 (e.g. `offboard_control_mode`, `trajectory_setpoint`, `vehicle_command`); `/fmu/out/*` = messages PX4 publishes to us (e.g. `vehicle_attitude`, `vehicle_odometry`).
+- **Gotcha for later:** in v1.17 some topics have a versioned name: `/fmu/out/vehicle_local_position_v1`, `/fmu/out/vehicle_status_v1`, `/fmu/out/battery_status_v1`, `/fmu/out/home_position_v1`, `/fmu/out/failsafe_flags`. The `px4_msgs` package must be built from the matching v1.17.0 tag so the message types match these topics.
+- Ran the agent with `ros2 daemon stop` first so the topic list is not stale.
