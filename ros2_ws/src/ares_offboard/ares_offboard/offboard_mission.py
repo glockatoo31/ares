@@ -22,6 +22,7 @@ import sys
 import time
 
 import rclpy
+from rclpy.clock import Clock, ClockType
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 
@@ -94,7 +95,13 @@ class OffboardMission(Node):
         self._t_flight = 0.0
         self._last_enu = (0.0, 0.0, 0.0)
         self._last_seg = ''
-        self.create_timer(1.0 / STREAM_RATE_HZ, self._tick)
+        self._last_tick = None
+        # The 20 Hz stream MUST run on the steady (monotonic) clock. A default rclpy timer
+        # uses the system wall clock, which on WSL2 steps backwards ~0.74 s every ~32 s;
+        # the timer then stalls ~1.1 s (measured), longer than PX4's 1 s offboard-loss
+        # limit (COM_OF_LOSS_T), and PX4 fails over to RTL mid-flight.
+        self.create_timer(1.0 / STREAM_RATE_HZ, self._tick,
+                          clock=Clock(clock_type=ClockType.STEADY_TIME))
         self.get_logger().info(
             f'mission={self.mission} height={self.height} m plan={self.plan_duration:.1f} s. '
             'Waiting for PX4 position + status...')
@@ -199,6 +206,12 @@ class OffboardMission(Node):
         now = time.monotonic()
         st = self.state
 
+        if self._last_tick is not None and now - self._last_tick > 0.5 and st != 'DONE':
+            self.get_logger().warn(
+                f'Offboard stream gap of {now - self._last_tick:.2f} s (PX4 fails over at 1 s). '
+                'Machine overloaded? Check `free -m` / `uptime`.')
+        self._last_tick = now
+
         if st == 'DONE':
             return
 
@@ -217,8 +230,13 @@ class OffboardMission(Node):
                 self._last_seg = seg
                 self.get_logger().info(f'segment: {seg}')
         e, n, u = self._last_enu
-        self._publish_heartbeat()
-        self._publish_setpoint_enu(e, n, u, self.yaw_enu)
+        # Once PX4 confirms Land mode, STOP streaming. Our /fmu/in/trajectory_setpoint feeds
+        # the same internal PX4 topic that Land mode publishes its own descent setpoints to;
+        # leaving our "hold at height" setpoints running made PX4 take ~90 s to detect
+        # touchdown (it only did so the moment this node stopped streaming).
+        if not (st == 'LANDING' and self._nav_state == VehicleStatus.NAVIGATION_STATE_AUTO_LAND):
+            self._publish_heartbeat()
+            self._publish_setpoint_enu(e, n, u, self.yaw_enu)
 
         if st == 'PREFLIGHT':
             if self.abort_requested:
