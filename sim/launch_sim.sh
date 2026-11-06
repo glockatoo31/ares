@@ -16,6 +16,11 @@ t=os.path.expanduser("~/ares/sim/models/ares_mars_ground/materials/textures/mars
 if not os.path.exists(t): subprocess.run([sys.executable, os.path.expanduser("~/ares/sim/tools/make_mars_textures.py")])
 if not os.path.exists(os.path.expanduser("~/ares/sim/models/ares_mars_terrain/meshes/terrain_collision.obj")): subprocess.run([sys.executable, os.path.expanduser("~/ares/sim/tools/make_mars_terrain.py")])
 PY
+# IMPORTANT (measured, Task 3-E): if ROS 2 is sourced, `gz` resolves to ROS's vendored Gazebo libraries under /opt/ros/jazzy and the
+# sim ran at RTF ~0.5 with the cameras on, versus ~1.0 with the system Gazebo. So run Gazebo + PX4 with ROS stripped from the env.
+unset LD_LIBRARY_PATH GZ_CONFIG_PATH GZ_SIM_RESOURCE_PATH AMENT_PREFIX_PATH CMAKE_PREFIX_PATH COLCON_PREFIX_PATH PYTHONPATH \
+      ROS_DISTRO ROS_VERSION ROS_PYTHON_VERSION ROS_AUTOMATIC_DISCOVERY_RANGE ROS_LOCALHOST_ONLY
+PATH=$(printf '%s' "$PATH" | tr ':' '\n' | grep -v '^/opt/ros' | paste -sd:)
 set +u; . "$ARES_SIM/ares_env.sh"; set -u
 export GZ_IP=127.0.0.1
 if pgrep -f '^gz sim|build/px4_sitl_default/bin/px4' >/dev/null; then echo "ERROR: simulator already running"; exit 1; fi
@@ -24,6 +29,10 @@ cleanup() { pkill -x px4 2>/dev/null; pkill -f '^gz sim' 2>/dev/null; }
 trap cleanup EXIT
 setsid gz sim -r -s --verbose=1 "$ARES_SIM/worlds/$WORLD.sdf" > "$LOGS/ares_gz_server.log" 2>&1 &
 for i in $(seq 40); do gz topic -l 2>/dev/null | grep -q "^/world/$WORLD/clock" && break; sleep 1; done
-[ -z "${HEADLESS:-}" ] && { setsid gz sim -g > "$LOGS/ares_gz_gui.log" 2>&1 & }
+# Let the server finish loading (terrain mesh, boulders, shaders) BEFORE PX4 spawns the drone: spawning immediately
+# measured RTF ~0.53, spawning ~15+ s later ~1.0 (Task 3-E). The Gazebo GUI starts LAST (it segfaulted in the NVIDIA D3D12
+# driver when started alongside other GL clients, and a crashed GUI left the server slow).
+sleep "${SETTLE:-15}"
+[ -z "${HEADLESS:-}" ] && { (sleep "${GUI_DELAY:-45}"; setsid gz sim -g > "$LOGS/ares_gz_gui.log" 2>&1) & }
 cd "$PX4_DIR/build/px4_sitl_default/src/modules/simulation/gz_bridge" || exit 1
 PX4_SYS_AUTOSTART=4001 PX4_SIM_MODEL="gz_$MODEL" "$PX4_DIR/build/px4_sitl_default/bin/px4"

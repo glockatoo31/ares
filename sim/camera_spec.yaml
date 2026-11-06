@@ -2,11 +2,13 @@
 # Used by: sim/tools/build_ares_x500.py (Gazebo SDF), and later the ROS bridge / static TF / launch files.
 # Change a number here, then run:  python3 ~/ares/sim/tools/build_ares_x500.py   (regenerates the SDF models)
 mount:                    # camera_link pose relative to the drone's base_link (FLU: x forward, y left, z up)
-  xyz: [0.12, 0.0, 0.045]   # 12 cm forward on the top plate (front arms are at x=+-0.174, plate edge at 0.177)
+  xyz: [0.34, 0.0, 0.045]   # on a nose bracket AHEAD of the front rotors (rotor discs reach x=0.31; at x=0.12 the right rotor
+                            # disc was visible at the edge of the image). Plate edge is at 0.177, so the bracket is ~0.19 m long.
   rpy: [0.0, 0.0, 0.0]      # level, looking along +x
 body:                     # D435i housing, visual/inertial only
   size: [0.025, 0.090, 0.025]
   mass_kg: 0.072
+  bracket_length_m: 0.19    # visual-only boom from the plate edge back to the camera (mass not modelled)
 color:                    # RGB stream
   width: 1280
   height: 720

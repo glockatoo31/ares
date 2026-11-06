@@ -49,8 +49,12 @@ def build():
     edge = 1 - smoothstep(SIZE / 2 - 30, SIZE / 2 - 2, np.maximum(np.abs(X), np.abs(Y)))
     r0 = np.hypot(X, Y)
     h = h * edge * smoothstep(PAD_FLAT, PAD_FADE, r0)
-    h = np.clip(h, -P0 / 255 * Z_RANGE + 0.05, (255 - P0) / 255 * Z_RANGE - 0.05)
-    return h
+    # Gazebo's renderer normalises a heightmap by the image's actual min/max pixel, NOT 0..255, so if the image does not
+    # span the full range every height is off (pad was 0.4 m too high). Stretch heights so the image spans exactly 0..255
+    # (above-ground heights stretched ~15 %, below-ground ~1 %); z = 0 stays at pixel P0.
+    k_pos = (255 - P0) / 255 * Z_RANGE / h.max()
+    k_neg = P0 / 255 * Z_RANGE / -h.min()
+    return np.where(h > 0, h * k_pos, h * k_neg)
 
 def load_height():
     """Terrain height model exactly as Gazebo will see it (dequantised png). Returns f(x, y) -> z (bilinear)."""

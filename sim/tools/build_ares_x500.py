@@ -48,6 +48,8 @@ cam = f'''<?xml version="1.0" encoding="UTF-8"?>
       <inertial><mass>{mass}</mass><inertia><ixx>{ixx:.4e}</ixx><ixy>0</ixy><ixz>0</ixz><iyy>{iyy:.4e}</iyy><iyz>0</iyz><izz>{izz:.4e}</izz></inertia></inertial>
       <visual name="body"><geometry><box><size>{sx} {sy} {sz}</size></box></geometry>
         <material><ambient>0.15 0.15 0.15 1</ambient><diffuse>0.2 0.2 0.2 1</diffuse><specular>0.4 0.4 0.4 1</specular></material></visual>
+      <visual name="bracket"><pose>{-(sx / 2 + b.get("bracket_length_m", 0) / 2):g} 0 {-sz / 2 - 0.004:g} 0 0 0</pose><geometry><box><size>{b.get("bracket_length_m", 0):g} 0.012 0.008</size></box></geometry>
+        <material><ambient>0.1 0.1 0.1 1</ambient><diffuse>0.15 0.15 0.15 1</diffuse></material></visual>
       <collision name="body"><geometry><box><size>{sx} {sy} {sz}</size></box></geometry></collision>
 {sensor_color()}{sensor_depth()}      <gravity>true</gravity>
     </link>
