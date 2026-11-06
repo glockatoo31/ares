@@ -61,3 +61,34 @@ Close any old sim first (`shutdown` at pxh>, then close Gazebo). If PX4 says "se
 Starts QGC (if not running) and PX4 + Gazebo x500; you get the `pxh>` console. Defaults to GPU rendering. Options: `USE_GPU=0` (CPU), `HEADLESS=1`, `BUSCH=1` (see script header).
 Console flight: `commander takeoff`, `commander land`. In QGC: Takeoff -> Hold -> Land.
 Stop: type `shutdown` at `pxh>`.
+
+---------------------------------------------------------------------------
+# Phase 2: ROS 2 Jazzy + Micro XRCE-DDS + offboard control
+---------------------------------------------------------------------------
+
+## Concepts (short glossary for beginners)
+- **ROS 2**: a framework of small programs ("nodes") that talk to each other by publishing/subscribing to named **topics** carrying typed **messages**. Jazzy is the ROS 2 release for Ubuntu 24.04.
+- **colcon**: the build tool for ROS 2 workspaces (`colcon build`).
+- **ros_gz**: bridges between Gazebo's topics and ROS 2 topics (we install it for later; PX4 itself does not need it).
+- **Micro XRCE-DDS Agent**: PX4 speaks DDS through a small "client" built into the firmware; the agent is a program on the PC that translates it to ROS 2 so PX4's uORB topics show up as ROS topics under `/fmu/...`.
+- **px4_msgs**: the ROS message definitions for PX4's topics. Must match the firmware version.
+
+## Documentation used (Phase 2)
+- ROS 2 Jazzy install: source of https://docs.ros.org/en/jazzy/Installation/Ubuntu-Install-Debs.html read from the `jazzy` branch of github.com/ros2/ros2_documentation (the website itself blocked automated access with a bot check), plus its included `_Ubuntu-Set-Locale.rst`, `_Apt-Repositories.rst`, `_Apt-Upgrade-Admonition.rst`.
+- ros_gz: github.com/gazebosim/ros_gz README (jazzy branch): Jazzy + Harmonic is supported from packages.ros.org (`ros-jazzy-ros-gz`).
+- PX4 ROS 2 guide: https://docs.px4.io/v1.17/en/ros2/user_guide.html and the v1.17.0 docs inside the cloned repo (`PX4-Autopilot/docs/en/middleware/uxrce_dds.md`).
+- NOTE: the PX4 v1.17 guide says its *recommended* ROS 2 platform is Humble on Ubuntu 22.04. Jazzy on 24.04 is not the documented main path, but the PX4 agent docs do list Jazzy (agent v2.4.3), and you chose Jazzy because Ubuntu is 24.04.
+
+## Version findings (verified, not from memory)
+- px4_msgs has branch `release/1.17` and tag `v1.17.0` -> use tag **v1.17.0** to match firmware v1.17.0.
+- PX4 v1.17 uxrce_dds docs: "PX4 Micro XRCE-DDS Client is based on version v2.x which is not compatible with the latest v3.x Agent". Latest agent tag is v3.0.2, so we must use **Micro-XRCE-DDS-Agent v2.4.3** (the docs' Jazzy version).
+
+## Task A: ROS 2 Jazzy, colcon, ros_gz
+| # | Command | Why |
+|---|---------|-----|
+| A1 | `grep Suites /etc/apt/sources.list.d/ubuntu.sources` | Jazzy docs warn `ros-dev-tools` can fail on 24.04 unless apt includes `noble-updates` and `noble-backports`. Checked: it does. |
+| A2 | `bash ~/ares/scripts/install_ros2_jazzy.sh` (run by user, needs sudo) | Follows the official docs: set UTF-8 locale, enable `universe`, add the ROS 2 apt repo (ros2-apt-source), `apt upgrade`, install `ros-dev-tools` (colcon), `ros-jazzy-desktop`, `ros-jazzy-ros-gz`. |
+| A3 | `source /opt/ros/jazzy/setup.bash && ros2 run demo_nodes_cpp talker` and, in a second terminal, `ros2 run demo_nodes_py listener` | Talker/listener demo. A *talker* node publishes "Hello World: N" on the `/chatter` topic once per second; a *listener* node subscribes and prints "I heard: [Hello World: N]". Seeing matching numbers proves ROS 2 nodes can exchange messages. User confirmed it works. |
+| A4 | `source /opt/ros/jazzy/setup.bash` | "Sourcing" adds ROS to the current terminal's PATH and environment. Every new terminal needs it (we will do it inside our launch scripts rather than editing `~/.bashrc`). |
+
+Task A result: ROS 2 Jazzy (`ros-jazzy-desktop` 0.11.0), colcon (`ros-dev-tools`), `ros-jazzy-ros-gz` 1.0.24, Gazebo Harmonic gz-harmonic 1.0.0 unchanged, Python 3.12.3. No errors during install.
