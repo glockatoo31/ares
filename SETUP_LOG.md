@@ -127,3 +127,57 @@ PX4 uses **NED**: x = **N**orth, y = **E**ast, z = **D**own (metres from the poi
 - Note: the CSV timestamps use the wall clock and show a ~2400 s span for a 300 s recording (~15k samples at 50 Hz), so WSL's clock probably jumped (time sync). Use the sample count, not the timestamps, for durations.
 - The `ExternalShutdownException` at the end of `echo_c.out` is just the 300 s `timeout` stopping the helper.
 - User confirmed the flight worked and the numbers behaved.
+
+## Task D: `ares_offboard` package (arm -> offboard -> hover / square -> land)
+Docs used: https://docs.px4.io/v1.17/en/ros2/offboard_control.html (and the v1.17.0 copy in `PX4-Autopilot/docs/en/ros2/offboard_control.md`); message definitions from `px4_msgs` v1.17.0.
+
+### Concepts
+- **Offboard mode**: a PX4 flight mode where YOUR program sends position targets live (about 20 per second); PX4 still does the fast stabilisation. If the stream stops for more than ~1 s PX4 treats it as lost and fails over (RTL/land/hold).
+- **Heartbeat**: `OffboardControlMode` tells PX4 "I am sending position setpoints"; `TrajectorySetpoint` carries the target itself. PX4 will only enter offboard mode (and arm in it) if both are already streaming, so the node streams from the start, waits 1 s (20 cycles), then asks for offboard mode (`VehicleCommand` DO_SET_MODE, param1=1, param2=6) and arm (command 400, param1=1), and keeps streaming until the end.
+- **ENU in, NED out**: the node's parameters and trajectory code use ENU relative to the start point (x East, y North, z Up, yaw 0 = East). The ONLY place that converts to PX4's NED is the function `_publish_setpoint_enu()` in `offboard_mission.py` (clearly marked): North = n + start_north, East = e + start_east, Down = start_down - up, yaw_ned = pi/2 - yaw_enu.
+
+### Files (all in `~/ares/ros2_ws/src/ares_offboard/`)
+- `ares_offboard/trajectory.py` : pure ENU mission planner (takeoff, hover, square legs, smoothstep motion). No ROS, no NED.
+- `ares_offboard/offboard_mission.py` : the ROS 2 node (state machine WAIT_DATA -> PREFLIGHT -> ARMING -> FLYING -> LANDING -> DONE).
+- `tests/test_ares_offboard.py` : 7 unit tests (planner + the ENU->NED function). Run: `cd ~/ares/ros2_ws/src/ares_offboard && python3 -m pytest -q tests`
+
+### ROS parameters (ENU / SI units)
+| name | default | meaning |
+|------|---------|---------|
+| `mission` | `hover` | `hover` or `square` |
+| `height` | 5.0 | m above the start point (limits 0.5-50) |
+| `takeoff_duration` | 5.0 | s to climb (smooth ramp) |
+| `hover_time` | 10.0 | s to hold after the climb |
+| `square_side` | 10.0 | m side length (1-100) |
+| `speed` | 1.0 | m/s average along square legs (0.2-5) |
+| `settle_time` | 3.0 | s hold after the square |
+| `yaw` | pi/2 | rad, ENU (pi/2 = facing North) |
+
+Square path (ENU, relative to start): East `side`, then North `side`, then West, then South back to the start, at constant `height`.
+
+### Commands
+| # | Command | Why |
+|---|---------|-----|
+| D1 | `cd ~/ares/ros2_ws && source /opt/ros/jazzy/setup.bash && colcon build --symlink-install --packages-select ares_offboard` | Build the new package (5 s). `--symlink-install` means edits to the Python files take effect without rebuilding. |
+| D2 | `source ~/ares/ros2_ws/install/setup.bash && ros2 run ares_offboard offboard_mission --ros-args -p mission:=hover -p height:=3.0 -p takeoff_duration:=4.0 -p hover_time:=6.0` | Hover test: reached 2.98 m (target 3.0), held 2.70-2.98 m, <0.2 m horizontal drift, landed and disarmed by itself. |
+| D3 | same with `-p mission:=hover -p height:=4.0 -p hover_time:=60.0`, then send SIGINT (what Ctrl+C sends) while hovering | Shutdown test: node logs "Stop requested: landing", keeps streaming, PX4 lands, node exits only after "Landed and disarmed". |
+| D4 | `ros2 run ares_offboard offboard_mission --ros-args -p mission:=square -p height:=5.0 -p square_side:=8.0 -p speed:=1.0 -p takeoff_duration:=5.0 -p hover_time:=40.0` | Square test (clean run, see below). |
+
+### Safety behaviour built into the node
+- Ctrl+C / SIGTERM => land, wait for disarm, then exit (a second Ctrl+C exits immediately, PX4 then fails over by itself).
+- If PX4 leaves offboard mode (someone changes mode in QGC, or a failsafe) the node stops and does NOT fight it.
+- If arming/offboard is not confirmed within 15 s it gives up with a message (check the PX4 console for "Arming denied"; QGC must be connected).
+- Parameter limits are enforced at startup.
+
+### Problems found and fixed (read this, it will bite again)
+1. **WSL2 wall clock steps backwards ~0.74 s every ~32 s** (measured with a 120 s watcher: steps of -0.739, -0.734, -0.747, -0.743 s; net -2.96 s drift). My first square run was switched to RTL by PX4 about 42 s after arming: PX4 log `Failsafe activated: switching to RTL`, flag `offboard_control_signal_lost` = 1. PX4 declares the offboard heartbeat lost if its timestamp is older than `COM_OF_LOSS_T` (1 s); stamping messages with the (stepping) ROS clock made them look ~0.7 s old. **Fix:** the node sends `timestamp = 0` on all messages to PX4. PX4's generated DDS code replaces a 0 timestamp with its own arrival time (`if (topic.timestamp == 0) topic.timestamp = hrt_absolute_time();`, checked in `build/.../uORB/ucdr/offboard_control_mode.h`). Also: the node uses `time.monotonic()` for all its own timing, never the wall clock.
+   - Honest caveat: the failure was seen once with the old stamping and was not reproduced on demand (a 70 s hover that also crossed clock steps had survived), so "clock steps" is the best-supported cause, not proven by isolating it. After the fix, a clean 131 s flight crossing 3+ clock steps had no failsafe (`offboard_control_signal_lost` was 0 for the whole ~107 s of offboard control).
+   - (A first battery theory was wrong: the sim battery only drains to `SIM_BAT_MIN_PCT` = 50 % and `warning` stayed 0.)
+2. **Gazebo GUI memory leak.** After ~2 h and many flights the `gz sim -g` process held 6.2 GB of the 7.6 GB RAM, load average was 19 and the sim crawled (telemetry showed ~7 s of data for a 2-minute run). Measured growth: the largest Gazebo process grew 596 -> 766 MiB in 100 s (~6 GB/hour). **Workaround:** restart the whole sim every session (about every hour at most), or run `HEADLESS=1`. Free memory with `free -m`. Raising WSL's RAM limit needs a Windows `.wslconfig` change (not done; ask first).
+3. Do not start QGC twice: the second instance shows an `xmessage` popup ("A second instance of QGroundControl is already running"). `run_sim.sh` checks `pgrep` before starting it.
+4. Shell tip: `pgrep -f offboard_mission` also matches the shell running that very command (you can kill yourself). Use anchored patterns (e.g. `pgrep -f '^gz sim'`) or PIDs.
+
+### Clean verification run (square, height 5 m, side 8 m, speed 1 m/s, hover 40 s)
+- Node log: takeoff -> hover -> square_leg_1..4 -> settle -> "Landed and disarmed".
+- PX4 ulog (`19_12_49.ulg`): armed by external command, takeoff, "Landing at current position", disarmed by landing; no failsafe or RTL messages.
+- Telemetry (~131 s, 6547 samples): max altitude 5.03 m; positions (North, East): (0,0) -> (0,8) -> (8,8) -> (8,0) -> (0,0). First leg goes East, second North, as designed.

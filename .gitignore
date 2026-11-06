@@ -18,3 +18,8 @@ ros2_ws/build/
 ros2_ws/install/
 ros2_ws/log/
 ros2_ws/src/px4_msgs/
+
+# Python caches
+__pycache__/
+.pytest_cache/
+*.pyc
