@@ -52,15 +52,13 @@ Launch with home at Rutgers Busch Student Center (40.52333, -74.45886, 30 m):
 ## Versions
 - PX4-Autopilot v1.17.0 | Gazebo Harmonic (gz-sim 8.15.0) | Ubuntu 24.04.5 LTS | WSL2, kernel 6.18.54.1, WSLg 1.0.79
 - QGroundControl: latest Linux AppImage as of 2026-11-05 | NVIDIA driver 592.82 | Mesa 25.2.8 in WSL
+- Phase 2: ROS 2 **Jazzy** (`ros-jazzy-desktop` 0.11.0, Python 3.12.3) | colcon via `ros-dev-tools` | `ros-jazzy-ros-gz` 1.0.24 (Gazebo Harmonic) | `px4_msgs` tag **v1.17.0** (235 messages identical to firmware) | Micro XRCE-DDS Agent **v2.4.3** (v3.x is incompatible with PX4 v1.17's client) | pyulog (installed by PX4's setup script) for reading flight logs
 
-## How to relaunch
-Close any old sim first (`shutdown` at pxh>, then close Gazebo). If PX4 says "server already running for instance 0", an old `px4` process is still alive: find it with `pgrep -a px4` and `kill` it. Then:
+## How to relaunch (stock simulator only, Phase 1)
 ```
 ~/ares/run_sim.sh
 ```
-Starts QGC (if not running) and PX4 + Gazebo x500; you get the `pxh>` console. Defaults to GPU rendering. Options: `USE_GPU=0` (CPU), `HEADLESS=1`, `BUSCH=1` (see script header).
-Console flight: `commander takeoff`, `commander land`. In QGC: Takeoff -> Hold -> Land.
-Stop: type `shutdown` at `pxh>`.
+Starts QGC (if not running) and PX4 + Gazebo x500 with the interactive `pxh>` console. Options: `USE_GPU=0` (CPU), `HEADLESS=1`, `BUSCH=1`. Stop with `shutdown` at `pxh>`. If PX4 says "server already running for instance 0", an old `px4` is alive: `pgrep -a px4`, `kill` it. (For the ROS 2 offboard demo use the Phase 2 command below instead.)
 
 ---------------------------------------------------------------------------
 # Phase 2: ROS 2 Jazzy + Micro XRCE-DDS + offboard control
@@ -192,3 +190,38 @@ Square path (ENU, relative to start): East `side`, then North `side`, then West,
 - Node log: takeoff -> hover -> square_leg_1..4 -> settle -> landing -> "Landed and disarmed", landing took 10.8 s.
 - PX4 ulog (`19_27_22.ulg`): armed, takeoff, "Landing at current position", "Landing detected", disarmed; no failsafe/RTL/denied messages.
 - Telemetry: max altitude 5.04 m; North/East extremes 8.3 / 8.0 m; path East -> North -> West -> South back to the start; final altitude 0.01 m.
+
+## Task E: one-command launcher `~/ares/run_offboard_demo.sh`
+```
+~/ares/run_offboard_demo.sh                                   # default: square, 5 m height, 8 m sides, 10 s hover
+~/ares/run_offboard_demo.sh -p mission:=hover -p height:=3.0 -p hover_time:=8.0
+USE_GPU=0 ~/ares/run_offboard_demo.sh                         # CPU rendering;  HEADLESS=1: no Gazebo window;  BUSCH=1: start at Busch Student Center
+```
+Anything after the script name is passed to the node as ROS parameters (table in Task D).
+
+What it does, in order: (1) refuses to start if an old simulator/agent is running, warns if free RAM < 3 GB; (2) starts the Micro XRCE-DDS Agent; (3) starts QGroundControl unless it is already open (PX4 will not arm without a GCS link) and leaves a QGC you opened yourself alone; (4) starts a FRESH PX4 SITL + Gazebo x500 and waits for "Ready for takeoff" and for the `/fmu` topics to appear in ROS 2; (5) runs the `ares_offboard` node and shows its log; (6) tears everything down and checks nothing is left. It sources ROS 2 and the workspace itself, so it works from a brand-new terminal. Logs: `~/ares/logs/demo_{agent,qgc,sim,node}.log`.
+
+Stopping: **Ctrl+C once** = the node lands and disarms the drone, then everything is closed. **Ctrl+C twice** = close everything immediately (drone not landed; the sim just ends). Ctrl+C during startup = clean shutdown.
+
+It starts a new simulator every time on purpose: Gazebo's GUI leaks memory (~6 GB/hour), so long-lived sims end up thrashing WSL (see Task D, problem 2).
+
+### Tests run (all from a bare environment made with `env -i`, i.e. nothing sourced, like a new terminal)
+| # | Scenario | Result |
+|---|----------|--------|
+| 1 | Full run, no interruption | Square flown, "Landed and disarmed", script exit code 0, no leftover processes, RAM back to ~6.6 GB free, PX4 log has no failsafe. |
+| 2 | Ctrl+C (SIGINT) during square leg 3 | "asking the drone to land" -> node landed and disarmed in 11 s -> exit code 0 -> "Clean: nothing left running". |
+| 3 | Ctrl+C during startup (before the node exists) | Clean shutdown, nothing left. |
+| 4 | Ctrl+C twice in flight | Node exited immediately (exit code 2, "without landing"), everything closed, nothing left. |
+Caveat: "fresh terminal" was emulated with `env -i`; run it once from a genuinely new terminal window yourself to be sure.
+
+### Bugs found while building the script (so the team does not repeat them)
+1. ROS's `setup.bash` reads unset variables and crashes under `set -u` ("AMENT_TRACE_SETUP_FILES: unbound variable"). Fix: `set +u` around the two `source` lines.
+2. A bash function returns the status of its LAST command: my `wait_for` loop ended with a test that is false on normal passes, so it reported failure whenever it had to wait, and the script quit right after PX4 became ready. Fix: explicit `return 0`.
+3. Start the node's executable directly, not through `ros2 run`: the script must signal and wait on the REAL node process, otherwise a wrapper could exit on Ctrl+C while the drone is still landing.
+4. Test-harness pitfall: `setsid cmd &` forks, so `$!` is a wrapper that has already exited; signalling it does nothing. Find the real PID with an anchored pattern, e.g. `pgrep -f '^bash --noprofile --norc /home/build/ares/run_offboard_demo.sh'`. Also never use an unanchored `pgrep -f name` in the same command line as `name` (it matches your own shell).
+
+## HOW TO RELAUNCH (current, full demo)
+```
+~/ares/run_offboard_demo.sh
+```
+Before the first run on a new machine: complete Tasks A-D above (ROS 2 Jazzy install script `~/ares/scripts/install_ros2_jazzy.sh`, agent v2.4.3 build + `sudo make install`, `colcon build` of `px4_msgs` v1.17.0 and `ares_offboard` in `~/ares/ros2_ws`).
