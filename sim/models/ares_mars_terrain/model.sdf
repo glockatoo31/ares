@@ -4,12 +4,9 @@
   <model name="ares_mars_terrain">
     <static>true</static>
     <link name="link">
+      <!-- Collision is a mesh (same heights as the heightmap), not <heightmap>: DART's heightmap collision sat ~4 m above the visual. -->
       <collision name="collision">
-        <geometry><heightmap>
-          <uri>model://ares_mars_terrain/materials/textures/terrain.png</uri>
-          <size>256 256 12.75</size>
-          <pos>0 0 -4</pos>
-        </heightmap></geometry>
+        <geometry><mesh><uri>model://ares_mars_terrain/meshes/terrain_collision.obj</uri></mesh></geometry>
       </collision>
       <visual name="visual">
         <geometry><heightmap>

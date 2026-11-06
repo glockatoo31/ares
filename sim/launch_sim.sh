@@ -14,6 +14,7 @@ python3 - <<'PY' || true
 import os,subprocess,sys
 t=os.path.expanduser("~/ares/sim/models/ares_mars_ground/materials/textures/mars_albedo.png")
 if not os.path.exists(t): subprocess.run([sys.executable, os.path.expanduser("~/ares/sim/tools/make_mars_textures.py")])
+if not os.path.exists(os.path.expanduser("~/ares/sim/models/ares_mars_terrain/meshes/terrain_collision.obj")): subprocess.run([sys.executable, os.path.expanduser("~/ares/sim/tools/make_mars_terrain.py")])
 PY
 set +u; . "$ARES_SIM/ares_env.sh"; set -u
 export GZ_IP=127.0.0.1

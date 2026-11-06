@@ -24,3 +24,4 @@ __pycache__/
 .pytest_cache/
 *.pyc
 sim/models/ares_mars_ground/materials/textures/*.png
+sim/models/ares_mars_terrain/meshes/*.obj

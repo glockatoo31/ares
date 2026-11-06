@@ -245,6 +245,30 @@ Docs used: PX4 v1.17.0 `docs/en/sim_gazebo_gz/index.md` (shipped in the tree; se
 3. The Gazebo GUI window can miss a model that PX4 spawns after the GUI started (`gz sim -g` log: `Unable to move to target. Target: 'x500_0' not found`) and then shows no drone. Fix: restart just the GUI (`pkill -f '^gz sim -g'; gz sim -g`). Camera control without the mouse (WSLg sometimes hides the cursor): `gz service -s /gui/move_to --reqtype gz.msgs.StringMsg --reptype gz.msgs.Boolean --timeout 3000 --req 'data: "x500_0"'` and `/gui/follow` (+ `/gui/follow/offset`, `gz.msgs.Vector3d`).
 4. `gz sdf -k` cannot resolve `model://` via `GZ_SIM_RESOURCE_PATH` (it uses `SDF_PATH`); validate by loading the world instead.
 
+## Task 3-B: `ares_x500` with a D435i-like color + depth camera
+### Single config: `~/ares/sim/camera_spec.yaml` (the ONLY place camera numbers live)
+Mount pose on `base_link`, housing size/mass, and per-stream width/height/rate/hfov(deg)/near/far/offset, plus Gazebo topic prefix and frame-id prefix. After editing run `python3 ~/ares/sim/tools/build_ares_x500.py`, which regenerates `sim/models/ares_d435i/model.sdf` and `sim/models/ares_x500/model.sdf` (marked GENERATED, do not hand-edit). Later tasks (bridge, static TF, launch files) must read the same yaml.
+
+| Stream | Size | Rate | HFOV | Clip | Gazebo topic |
+|---|---|---|---|---|---|
+| color (`camera`, R8G8B8) | 1280x720 | 30 Hz | 69 deg = 1.2043 rad | 0.1-100 m | `/ares/camera/color/image_raw` (+`/camera_info`) |
+| depth (`depth_camera`, R_FLOAT32 metres) | 848x480 | 30 Hz | 87 deg = 1.5184 rad | 0.28-10 m | `/ares/camera/depth/image_rect_raw` (+`/camera_info`, `/points`) |
+
+Mount: camera_link at (0.12, 0, +0.045) m from base_link, rpy 0 (level, looking forward along +x FLU), 12 cm forward on the top plate. Color sensor is offset 15 mm to the right (y -0.015, approximate D435 baseline); depth sensor at the camera_link origin. Image headers carry `camera_color_optical_frame` / `camera_depth_optical_frame`.
+Not modelled (not requested): the D435i's IMU, depth noise, IR projector, depth-to-color alignment.
+
+### How it is built (PX4's x500_depth pattern, reused)
+PX4 `x500_depth` = merged include of stock `x500` + a camera model + a fixed `CameraJoint` to `base_link`. `ares_x500` does the same with our own camera model `ares_d435i`; the stock `x500` is found on the resource path (PX4 tree untouched). `x500_base` has a model-level pose z = 0.24, so the camera include uses `<pose relative_to="base_link">`; verified from Gazebo poses: base_link z 0.24, camera_link (0.12, 0, 0.285) in the model frame. Spawned with `MODEL=ares_x500 ~/ares/sim/launch_sim.sh` (sets `ARES_MODELS=1` so `PX4_GZ_MODELS` points at `~/ares/sim/models`; airframe 4001 is reused, PX4_SIM_MODEL=gz_ares_x500 -> model `ares_x500_0`).
+
+### Result
+Verified published sizes/formats/frame ids on the Gazebo topics (color 1280x720 RGB_INT8, depth 848x480 R_FLOAT32). Offboard square (height 5 m, side 8 m, speed 1, hover 5 s) in the Mars world with ares_x500: ulog `22_06_40.ulg`: armed, takeoff, "Landing at current position", "Landing detected", disarmed by landing; no failsafe/RTL messages. Max altitude 5.00 m, N -0.17..8.07, E -0.13..8.03, final -0.03 m; Gazebo truth z after landing -0.013 m. Camera topic RATES and real-time factor are measured in Task 3-F.
+
+### Problems found (read this, it will bite again)
+1. **Gazebo's `<heightmap>` COLLISION does not match the visual heightmap** (gz-sim 8.15 / DART). The collision surface was ~4 m above the visual (= terrain + the 4 m `<pos>` z offset; drops at several points settled at terrain + ~4 m). A drone spawned underneath that surface flew up through it and later stopped in mid-air at z = 4.4 m on landing ("Landing detected" at 4.4 m, disarmed, hanging; PX4 happily reports a landing). Found because the first square ended with the drone floating. **Fix:** collision is now a triangle mesh `terrain_collision.obj` generated from the same pixels (`make_mars_terrain.py`); the heightmap is visual only. Checked by teleporting the drone above 8 points and reading where it settles: within ~0.05 m of the expected terrain height on flat/gentle ground (on 8-11 deg slopes it slid downhill). Pad rest height z ~ -0.01..0.0 vs +0.04 on a plane.
+2. The collision mesh needs per-vertex normals in the OBJ (`vn`, faces `a//a`): without them Gazebo discards the submesh and ODE aborts (`assertion "vertices" failed in buildData()`), killing the server. The OBJ is 36 MB and gitignored; `launch_sim.sh` regenerates it if missing.
+3. `pgrep -f`/`pkill -f` pitfalls again: `pgrep -f 'QGroundControl'` in the same command line matched my own shell (QGC never started); `pkill -f launch_sim.sh` killed my own shell (exit 144) and left stale `px4`/`gz sim`, so the next launch said `ERROR: simulator already running`. Use anchored patterns (`'^gz sim'`, `'^bash /home/build/ares/sim/launch_sim.sh'`).
+4. `gz_frame_id` inside `<sensor>` triggers harmless "not defined in SDF" warnings in the server log (PX4's own models do the same).
+
 ## HOW TO RELAUNCH (current, full demo)
 ```
 ~/ares/run_offboard_demo.sh
