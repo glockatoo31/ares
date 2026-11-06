@@ -9,6 +9,7 @@ Out: /camera/camera/depth/image_rect_raw  16UC1, millimetres (the real driver's 
 The cloud is decimated and rate limited (parameters) because it is the expensive part (CPU in plain numpy).
 """
 import os
+import threading
 import numpy as np
 import rclpy
 import yaml
@@ -32,7 +33,12 @@ class CameraShim(Node):
         o = np.array(spec['color']['offset_xyz'], float) - np.array(spec['depth']['offset_xyz'], float)
         self.t_dc = np.array([-o[1], -o[2], o[0]])
         self.dec = max(1, int(self.get_parameter('cloud_decimation').value))
-        self.min_dt = 1.0 / max(0.1, float(self.get_parameter('cloud_rate_hz').value))
+        self.every_n = max(1, round(spec['depth']['rate_hz'] / max(0.1, float(self.get_parameter('cloud_rate_hz').value))))
+        self.n_depth = 0
+        self.slot = None                      # latest (header, depth, valid) waiting for the cloud worker
+        self.slot_lock = threading.Lock()
+        self.slot_ev = threading.Event()
+        threading.Thread(target=self.cloud_worker, daemon=True).start()
         self.do_cloud = bool(self.get_parameter('publish_cloud').value)
         self.dinfo = None
         self.cinfo = None
@@ -43,9 +49,9 @@ class CameraShim(Node):
         self.create_subscription(CameraInfo, f'{RS}/depth/camera_info', lambda m: setattr(self, 'dinfo', m), 10)
         self.create_subscription(CameraInfo, f'{RS}/color/camera_info', lambda m: setattr(self, 'cinfo', m), 10)
         self.create_subscription(Image, f'{RS}/color/image_raw', self.on_color, 2)
-        self.create_subscription(Image, '/ares_gz/depth_metres', self.on_depth, 4)
-        self.get_logger().info('shim up: depth 32FC1 m -> 16UC1 mm, cloud %s (%.1f Hz, decimation %d)'
-                               % ('on' if self.do_cloud else 'off', 1 / self.min_dt, self.dec))
+        self.create_subscription(Image, '/ares_gz/depth_metres', self.on_depth, 10)
+        self.get_logger().info('shim up: depth 32FC1 m -> 16UC1 mm, cloud %s (every %d-th depth frame, decimation %d)'
+                               % ('on' if self.do_cloud else 'off', self.every_n, self.dec))
 
     def on_color(self, m):
         if m.encoding == 'rgb8':
@@ -59,11 +65,21 @@ class CameraShim(Node):
         out = Image(header=m.header, height=m.height, width=m.width, encoding='16UC1',
                     is_bigendian=0, step=m.width * 2, data=mm.tobytes())
         self.pub_depth.publish(out)
-        now = self.get_clock().now().nanoseconds * 1e-9
-        if not self.do_cloud or self.dinfo is None or now - self.last_cloud < self.min_dt:
-            return
-        self.last_cloud = now
-        self.publish_cloud(m.header, z, valid)
+        self.n_depth += 1
+        if not self.do_cloud or self.dinfo is None or self.n_depth % self.every_n:
+            return   # frame-count gating (a time gate quantised 10 Hz to 7.5 Hz on 33 ms frames)
+        with self.slot_lock:
+            self.slot = (m.header, z, valid)   # newest wins; the worker never delays depth conversion
+        self.slot_ev.set()
+
+    def cloud_worker(self):
+        while True:
+            self.slot_ev.wait()
+            self.slot_ev.clear()
+            with self.slot_lock:
+                item, self.slot = self.slot, None
+            if item is not None:
+                self.publish_cloud(*item)
 
     def publish_cloud(self, header, z, valid):
         d = self.dec

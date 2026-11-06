@@ -332,6 +332,31 @@ The camera is level and the depth range is 10 m. At 5 m altitude the ground only
 ### Result
 Full stack (Gazebo with GUI, XRCE agent, QGC, camera bridge/shim/TF, RViz2, rqt_image_view) with the 2 m square: RTF 1.00 throughout, "Landed and disarmed", PX4 log clean. User confirmed seeing the point cloud; feed/underground issues above were reported by the user and fixed.
 
+## Task 3-F: performance with the camera on and the drone flying the square
+Method: `sim/tools/perf_monitor.py N csv` samples once per second for N s while the offboard square runs (2 m height, 8 m sides, 1 m/s, 6 s hover, takeoff to landing ~55 s; 75 s window): RTF from `/world/ares_mars/stats` (delta sim_time / delta real_time per second), per-process CPU (psutil, 100 = one of 20 cores), GPU utilisation and memory (`nvidia-smi`, whole GPU), load average, and camera topic rates. Rates come from RAW (non-deserialising) subscriptions: a normal Python subscriber deserialising 2.7 MB images itself drops frames and under-reads (it showed colour at 19-20 Hz when the true rate was 30). Two rates are reported: per wall-second, and per SIM-second from header stamps (the sensor's real setting). Host: 20 logical CPUs, RTX 3050 Ti (4 GB) through D3D12, Gazebo started by `sim/launch_sim.sh` (ROS-free environment, see Task 3-E problem 4).
+
+### Results (one flight each)
+| Configuration | RTF mean / min / p5 | seconds with RTF < 0.9 | colour / depth / cloud Hz (sim time) | CPU % of a core: gz server / px4 / bridge / shim | GPU util mean (max), mem |
+|---|---|---|---|---|---|
+| **A** cameras idle (bridge + shim stopped, nothing subscribes, so no rendering) | 0.990 / 0.946 / 0.972 | 0 of 53 | n/a | 137 / 51 / - / - (total sampled 201 %) | 33 % (36), 281 MiB |
+| **B** cameras on, bridge + shim + TF, no viewers, no Gazebo GUI | 0.979 / 0.746 / 0.936 | 2 of 54 | 29.9 / 29.7 / 9.9 | 152 / 54 / 36 (max 123) / 36 (total 292 %) | 35 % (52), 281 MiB |
+| **C** full demo: B + Gazebo GUI + RViz2 (image, cloud, TF) + rqt_image_view | 0.992 / 0.863 / 0.946 | 1 of 53 | 30.0 / 30.0 / 10.0 (wall 30.4 / 30.4 / 10.1) | 179 / 65 / 51 / 46 (+ gz GUI 98, RViz 99, rqt 10; total 566 %) | 36 % (60), 606 MiB |
+All streams also published camera_info at 30.0 Hz. Load average 9.8 on 20 cores in C (5.0 in A). QGC ~10 %, XRCE agent ~5 %.
+
+### Reading it
+- **Real-time factor stays at ~0.98-0.99 on average in every configuration; it never sat below 0.9.** The only samples under 0.9 are isolated 1-2 s dips (minimum 0.746 in B, 0.863 in C). They are not where the viewers are: B (no viewers) had the worst dip, and the dips fall at different points of the flight in different runs (t = 39-42 s in one C run, ~30 s in another), so they are not tied to a particular view. They coincide with CPU spikes in the bridge (max 123 % in B). With cameras idle (A) there were none. So: camera rendering plus the bridge makes RTF a little noisier; it does not reduce it. **No settings were changed for RTF** (the proposal rule did not trigger). If it ever matters, the options in order of effect: lower colour resolution/rate in `camera_spec.yaml` (colour 1280x720 is the heaviest: 2.7 MB x 30 Hz to the bridge), raise `cloud_decimation` or lower `cloud_rate_hz`, drop the Gazebo GUI, set RViz/the GUI frame-rate limit; the big structural fix was already found in Task 3-E (ROS-free Gazebo launch: RTF 0.5 -> 1.0).
+- **Cost of the cameras (A -> B):** gz server +15 CPU points, bridge ~36 + shim ~36, so about +90 points of one core in total, GPU memory 281 MiB shared with the display, GPU utilisation unchanged (~33-35 %, rendering is light at these resolutions).
+- **Cost of the viewers (B -> C):** Gazebo GUI and RViz2 each pin about one full core (98-99 %), rqt ~10 %; GPU memory 281 -> 606 MiB; GPU still only ~36 % mean (max 60 %). Total sampled CPU 566 % of a 2000 % machine.
+- **Memory:** `free -m` showed ~4-5 GB available throughout (the Gazebo server is ~1.1 GB RSS); the Gazebo GUI leak (Task D problem 2) still applies to long sessions.
+
+### A bug this found and fixed (our own code)
+`camera_shim` published `/camera/camera/depth/image_rect_raw` at only 26-27 Hz per sim-second while the bridge delivered 30.0 Hz: it built the point cloud inside the same callback, which blocked the depth conversion so frames were dropped from its input queue. Confirmed by measuring `/ares_gz/depth_metres` (30.0) against the shim output (26.3). Fix: the cloud is built in a worker thread that keeps only the newest depth frame (depth conversion never waits), and the input queue is larger. Also: the 10 Hz cloud gate was time-based and quantised to 7.5 Hz on 33 ms frames; it now counts frames (every 3rd). After the fix: depth 30.0, cloud 10.0 Hz per sim-second.
+
+### Other findings
+- ~~"RTF is 0.5-0.8"~~ from Task 3-C was the ROS-vendored Gazebo problem (Task 3-E problem 4), not the cameras.
+- `ros2 topic hz` still under-reads image topics (Python deserialisation); use `sim/tools/perf_monitor.py`, or `gz topic -hz` at the Gazebo side.
+- The monitor must wait ~3 s for DDS discovery before counting (otherwise a short run reports 0 messages).
+
 ## HOW TO RELAUNCH (current, full demo)
 ```
 ~/ares/run_offboard_demo.sh
