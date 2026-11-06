@@ -105,3 +105,25 @@ Task A result: ROS 2 Jazzy (`ros-jazzy-desktop` 0.11.0), colcon (`ros-dev-tools`
 Result: **65 `/fmu/...` topics** appeared with no fixes needed. `/fmu/in/*` = messages we send TO PX4 (e.g. `offboard_control_mode`, `trajectory_setpoint`, `vehicle_command`); `/fmu/out/*` = messages PX4 publishes to us (e.g. `vehicle_attitude`, `vehicle_odometry`).
 - **Gotcha for later:** in v1.17 some topics have a versioned name: `/fmu/out/vehicle_local_position_v1`, `/fmu/out/vehicle_status_v1`, `/fmu/out/battery_status_v1`, `/fmu/out/home_position_v1`, `/fmu/out/failsafe_flags`. The `px4_msgs` package must be built from the matching v1.17.0 tag so the message types match these topics.
 - Ran the agent with `ros2 daemon stop` first so the topic list is not stale.
+
+## Task C: ros2_ws, px4_msgs, and reading the vehicle position
+Concepts: a ROS 2 **workspace** is a folder with `src/` (source packages); `colcon build` compiles into `install/`; **sourcing** `install/setup.bash` makes the new packages visible to that terminal. PX4 publishes with QoS "best effort", so subscribers must also use best effort (the `ros2 topic echo` command adapts automatically; our Python helper sets it explicitly).
+
+| # | Command | Why |
+|---|---------|-----|
+| C1 | `mkdir -p ~/ares/ros2_ws/src && cd ~/ares/ros2_ws/src && git clone --branch v1.17.0 --depth 1 https://github.com/PX4/px4_msgs.git` | Message definitions pinned to the firmware tag v1.17.0 (the PX4 docs say px4_msgs must match the firmware). |
+| C2 | compare `px4_msgs/msg/*.msg` with `PX4-Autopilot/msg/*.msg` and `msg/versioned/*.msg` | Prove the match: 235 of 235 definitions byte-identical. (First attempt compared only `msg/` and looked wrong, because v1.17 keeps versioned messages in `msg/versioned/`.) |
+| C3 | `cd ~/ares/ros2_ws && source /opt/ros/jazzy/setup.bash && colcon build --symlink-install --cmake-args -DCMAKE_BUILD_TYPE=Release` | Build px4_msgs (generates C++ and Python message code). Took 7 min 46 s, exit 0. |
+| C4 | `source ~/ares/ros2_ws/install/setup.bash && ros2 topic echo --once --field z /fmu/out/vehicle_local_position_v1` | Read one field of PX4's local position. Rate is ~50 Hz (`ros2 topic hz`). |
+| C5 | `python3 ~/ares/scripts/echo_local_position.py [log.csv]` | Our helper: prints N/E/Down and altitude = -z twice a second, optionally recording a CSV. |
+
+### The NED frame (what the numbers mean)
+PX4 uses **NED**: x = **N**orth, y = **E**ast, z = **D**own (metres from the point where the estimator started, normally the takeoff spot). Because z points **down**, climbing makes z **negative**: altitude = -z. ROS normally uses **ENU** (East, North, Up), where up is positive, so values must be converted (done in one function in Task D). Rule of thumb: z < 0 means above the start point.
+
+### Measured while the user flew from QGC (recorded CSV, ~300 s)
+- z_down ranged from +0.06 (on ground, sensor noise) to **-30.00** at the peak: altitude 30.0 m. z returned to -0.05 after landing.
+- x_north reached -19.2 (i.e. ~19 m SOUTH) and y_east reached +18.3 (~18 m east): the horizontal axes moved as expected after a "go to".
+- vz (down): -3.0 m/s fastest climb (negative = rising), +1.5 m/s fastest descent.
+- Note: the CSV timestamps use the wall clock and show a ~2400 s span for a 300 s recording (~15k samples at 50 Hz), so WSL's clock probably jumped (time sync). Use the sample count, not the timestamps, for durations.
+- The `ExternalShutdownException` at the end of `echo_c.out` is just the 300 s `timeout` stopping the helper.
+- User confirmed the flight worked and the numbers behaved.

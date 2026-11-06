@@ -10,3 +10,11 @@ build/
 # Downloaded binaries (187 MB QGC AppImage) and runtime logs
 qgc/
 logs/
+
+# Phase 2: generated / cloned (re-create from SETUP_LOG.md)
+log/
+src_deps/
+ros2_ws/build/
+ros2_ws/install/
+ros2_ws/log/
+ros2_ws/src/px4_msgs/
