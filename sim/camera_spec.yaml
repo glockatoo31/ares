@@ -26,3 +26,4 @@ depth:                    # stereo depth stream (aligned to the depth sensor fra
 names:                    # Gazebo topics and frame ids (realsense2_camera naming; ROS-side mapping is done in Task 3-C/D)
   gz_prefix: /ares/camera
   frame_prefix: camera
+  ros_prefix: /camera/camera   # realsense2_camera default (namespace 'camera' + name 'camera')

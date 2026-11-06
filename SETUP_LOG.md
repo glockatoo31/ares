@@ -269,6 +269,31 @@ Verified published sizes/formats/frame ids on the Gazebo topics (color 1280x720 
 3. `pgrep -f`/`pkill -f` pitfalls again: `pgrep -f 'QGroundControl'` in the same command line matched my own shell (QGC never started); `pkill -f launch_sim.sh` killed my own shell (exit 144) and left stale `px4`/`gz sim`, so the next launch said `ERROR: simulator already running`. Use anchored patterns (`'^gz sim'`, `'^bash /home/build/ares/sim/launch_sim.sh'`).
 4. `gz_frame_id` inside `<sensor>` triggers harmless "not defined in SDF" warnings in the server log (PX4's own models do the same).
 
+## Task 3-C: Gazebo camera -> ROS 2 (`ros_gz_bridge`) with realsense2_camera names
+Docs used: realsense-ros README (`raw.githubusercontent.com/IntelRealSense/realsense-ros/ros2-master/README.md`, via a fetch agent), `ros_gz_bridge` Jazzy config-file format (checked by running it). The README confirms: default `camera_namespace:=camera`, `camera_name:=camera`, so topics are `/camera/camera/...`: `color/image_raw`, `color/camera_info`, `depth/image_rect_raw`, `depth/camera_info`, `aligned_depth_to_color/image_raw`, `depth/color/points`, `imu`; static TF on `/tf_static`. It does NOT state message encodings or most frame names: depth as **16UC1 millimetres** and the frame names `camera_link`, `camera_depth_frame`, `camera_depth_optical_frame`, `camera_color_frame`, `camera_color_optical_frame` are from memory of the real driver, not verified against the docs.
+
+### What runs (`ros2 launch ares_camera camera.launch.py`, package `~/ares/ros2_ws/src/ares_camera`)
+- `ros_gz_bridge parameter_bridge` with `sim/camera_bridge.yaml` (GENERATED from `camera_spec.yaml` by `build_ares_x500.py`, so topic names/prefixes also live in the one config).
+- `camera_shim` node (`ares_camera/camera_shim.py`), because Gazebo and the real driver differ in two ways that would force code changes later:
+  1. Depth: Gazebo gives float32 metres, the driver gives 16UC1 mm. The bridge puts Gazebo's depth on the internal topic `/ares_gz/depth_metres`; the shim republishes it as `/camera/camera/depth/image_rect_raw` (16UC1, mm, 0 = no data, values outside 0.28-10 m dropped).
+  2. Point cloud: Gazebo's depth point cloud is in an x-forward frame but is labelled with the optical frame (z forward), so it would be wrong. The shim builds `/camera/camera/depth/color/points` from the depth image: XYZRGB in `camera_depth_optical_frame`, colour sampled from the colour image through the depth->colour offset. Decimated (every 2nd pixel) and limited to 10 Hz (launch args `cloud_rate_hz`, `cloud_decimation`, `publish_cloud`) because plain numpy is the costly part.
+
+| ROS topic | Type | Notes |
+|---|---|---|
+| `/camera/camera/color/image_raw` | sensor_msgs/Image | rgb8, 1280x720, frame `camera_color_optical_frame` (direct from Gazebo) |
+| `/camera/camera/color/camera_info` | CameraInfo | fx 931.2, cx 640, plumb_bob, zero distortion |
+| `/camera/camera/depth/image_rect_raw` | Image | 16UC1 mm, 848x480, `camera_depth_optical_frame` (shim) |
+| `/camera/camera/depth/camera_info` | CameraInfo | fx 446.8, cx 424, cy 240 |
+| `/camera/camera/depth/color/points` | PointCloud2 | XYZRGB, optical frame (shim) |
+Not provided (the real driver has them): `aligned_depth_to_color`, `imu`, `extrinsics/*`, `metadata`.
+Header stamps are Gazebo SIM time (seconds since sim start), not wall time; fine for static TF/RViz, but a consumer that compares stamps to `now()` would need `/clock` + `use_sim_time`.
+
+### Measured rates (drone parked on the pad, headless sim, first look; proper numbers in Task 3-F)
+Per sim-second (from message stamps; this is what the sensors are actually set to): color 29.9 Hz, depth 30.0 Hz, camera_info 30.0 Hz, cloud 9.5 Hz. Per wall-second via a counting script: 23.9 / 23.1 / 24.0 / 7.3 Hz, because the simulator was running at only ~0.8 real-time while measuring. `ros2 topic hz` (5 run in parallel): color 17.1, depth 20.2, camera_info 28.2 / 28.1, points 6.8 Hz: UNDER-reads, because `ros2 topic hz` itself deserialises 2.7 MB images in Python (load average ~10). Treat these as a warning, not a result: **the real-time factor with cameras on looked ~0.8-0.95 even with the drone idle** and is the main thing Task 3-F must diagnose (measure with one lightweight subscriber at a time, stamps vs wall time, GPU/CPU load) before changing anything. `sim/tools/topic_rates.py` is the counting script.
+
+### Checked
+Contents verified with a subscriber: sizes, encodings, frame ids, camera_info matches Gazebo's, cloud z range 2.5-9.98 m (drone on the ground, level view) with 60 % of points coloured (the rest fall outside the colour image's narrower FOV).
+
 ## HOW TO RELAUNCH (current, full demo)
 ```
 ~/ares/run_offboard_demo.sh
