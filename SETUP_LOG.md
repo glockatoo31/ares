@@ -294,6 +294,25 @@ Per sim-second (from message stamps; this is what the sensors are actually set t
 ### Checked
 Contents verified with a subscriber: sizes, encodings, frame ids, camera_info matches Gazebo's, cloud z range 2.5-9.98 m (drone on the ground, level view) with 60 % of points coloured (the rest fall outside the colour image's narrower FOV).
 
+## Task 3-D: static transforms `base_link` -> camera frames (incl. optical frames)
+`camera_tf` node (`ares_camera/camera_tf.py`, started by `camera.launch.py`) publishes once on `/tf_static`; every number comes from `sim/camera_spec.yaml` (mount pose, depth/colour offsets) so there is nothing to keep in sync by hand.
+```
+base_link --(mount: 0.12, 0, 0.045, level)--> camera_link
+   camera_link --(depth offset 0)--------> camera_depth_frame  --(optical rot)--> camera_depth_optical_frame
+   camera_link --(colour offset 0,-0.015,0)-> camera_color_frame --(optical rot)--> camera_color_optical_frame
+```
+Frame names follow the real realsense2_camera driver (from memory; the README does not list them, see Task 3-C). `camera_link` sits at the depth sensor origin like the real driver (whose origin is the left IR imager). The 15 mm colour offset is an approximate D435 baseline, not a calibrated value.
+
+### Why optical frames differ from the body frame
+Two conventions for "which way is each axis", and each is right for its job:
+- **Body frames** (`base_link`, `camera_link`, `*_frame`; ROS REP-103) describe a physical object: **x forward, y left, z up**. This is how a robot/drone is reasoned about (forward speed is +x, yaw is rotation about up).
+- **Optical frames** (`*_optical_frame`) describe the image: **z forward out of the lens, x right, y down**. This is the pinhole-camera convention: pixel column u grows to the right (x), pixel row v grows downward (y), and depth is the distance along the viewing axis (z). Intrinsics `K`, depth values, `camera_info` and point clouds are all expressed this way, so `X = (u-cx) Z/fx`, `Y = (v-cy) Z/fy` just works.
+Same lens, same position, only the axes are relabelled: optical x = -body y, optical y = -body z, optical z = body x. As roll/pitch/yaw that is (-90 deg, 0, -90 deg), as a quaternion (x,y,z,w) = (-0.5, 0.5, -0.5, 0.5); it is a pure rotation, no translation. Mixing them up is the classic bug: a cloud labelled with a body frame appears rotated 90 deg (forward points shown going "up"). Image headers and the cloud therefore carry the `*_optical_frame`, and TF turns them into `base_link`/world coordinates. (This is also why Gazebo's own depth point cloud, x-forward but labelled optical, was not used, see Task 3-C.)
+
+### Checked (python tf2 listener against the running node)
+A point 1 m ahead of the depth lens (optical z = 1) -> `base_link` (1.12, 0, 0.045) = mount + 1 m forward. Optical x = 1 (image right) -> (0.12, -1.0, 0.045): -y = right. Optical y = 1 (image down) -> (0.12, 0, -0.955): -z = down. Colour optical origin -> (0.12, -0.015, 0.045).
+Bug found while building it: `geometry_msgs` quaternion/translation fields must be Python floats; integers from yaml (`0`, `1`) crash the node with `Assertion PyFloat_Check(field) failed` (a C-level assertion, not a Python exception), so everything is wrapped in `float()`.
+
 ## HOW TO RELAUNCH (current, full demo)
 ```
 ~/ares/run_offboard_demo.sh

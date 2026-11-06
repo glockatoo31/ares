@@ -1,4 +1,4 @@
-"""Gazebo camera -> ROS 2: ros_gz_bridge (config generated from sim/camera_spec.yaml) + realsense-compatibility shim.
+"""Gazebo camera -> ROS 2: ros_gz_bridge (config generated from sim/camera_spec.yaml) + realsense-compatibility shim + static TF.
 Usage: ros2 launch ares_camera camera.launch.py [cloud_rate_hz:=10] [cloud_decimation:=2] [publish_cloud:=true]"""
 import os
 from launch import LaunchDescription
@@ -20,4 +20,6 @@ def generate_launch_description():
                              'cloud_rate_hz': LaunchConfiguration('cloud_rate_hz'),
                              'cloud_decimation': LaunchConfiguration('cloud_decimation'),
                              'publish_cloud': LaunchConfiguration('publish_cloud')}])
-    return LaunchDescription(args + [bridge, shim])
+    tf = Node(package='ares_camera', executable='camera_tf', name='ares_camera_tf', output='screen',
+              parameters=[{'spec_path': os.path.join(SIM, 'camera_spec.yaml')}])
+    return LaunchDescription(args + [bridge, shim, tf])
