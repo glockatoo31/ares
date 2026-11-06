@@ -220,6 +220,31 @@ Caveat: "fresh terminal" was emulated with `env -i`; run it once from a genuinel
 3. Start the node's executable directly, not through `ros2 run`: the script must signal and wait on the REAL node process, otherwise a wrapper could exit on Ctrl+C while the drone is still landing.
 4. Test-harness pitfall: `setsid cmd &` forks, so `$!` is a wrapper that has already exited; signalling it does nothing. Find the real PID with an anchored pattern, e.g. `pgrep -f '^bash --noprofile --norc /home/build/ares/run_offboard_demo.sh'`. Also never use an unanchored `pgrep -f name` in the same command line as `name` (it matches your own shell).
 
+## Task 3-A: Mars-like (Jezero-flavoured) world in `~/ares/sim` (PX4 tree untouched)
+Docs used: PX4 v1.17.0 `docs/en/sim_gazebo_gz/index.md` (shipped in the tree; sections "Adding a World", env-var list, Standalone Mode), plus `ROMFS/.../px4-rc.gzsim` and `src/modules/simulation/gz_bridge/gz_env.sh.in`. Also read docs.px4.io main + v1.17 `sim_gazebo_gz` through a fetch agent, but it returned only summaries, so the local v1.17.0 copy is what this relies on.
+
+### Mechanism (how Gazebo/PX4 find our files without editing the PX4 tree)
+- The docs: "As long as the world file and the model file are in the Gazebo search path (`GZ_SIM_RESOURCE_PATH`) it is not necessary to add them to the PX4 world and model directories. However, `make px4_sitl gz_<model>_<world>` won't work with them."
+- `gz_env.sh` (sourced by PX4 only when it starts Gazebo itself) OVERWRITES `PX4_GZ_WORLDS`/`PX4_GZ_MODELS`, so those variables cannot redirect PX4-started Gazebo to our world. So **we start `gz sim` ourselves first**; `px4-rc.gzsim` then says `gazebo already running world: ares_mars`, and spawns `file://$PX4_GZ_MODELS/<model>/model.sdf` into it (stock `x500` now; our `ares_x500` in Task 3-B via `ARES_MODELS=1`).
+- Files: `sim/ares_env.sh` (sources PX4's built `gz_env.sh` read-only for server config/plugins, then puts `~/ares/sim/{models,worlds}` first on `GZ_SIM_RESOURCE_PATH`), `sim/launch_sim.sh` (`MODEL=x500|ares_x500`, `WORLD=ares_mars`, `HEADLESS=1`, `USE_GPU=0`). PX4 is started like `make` does: `PX4_SIM_MODEL=gz_<model> GZ_IP=127.0.0.1 bin/px4` from the gz_bridge build dir, with `PX4_SYS_AUTOSTART=4001`.
+
+### The world (`sim/worlds/ares_mars.sdf`, world name `ares_mars`)
+- Physics step/gravity/magnetic field/GPS origin copied from PX4's `default.sdf` (PX4 tuning assumes them). Gravity left at Earth 9.8 on purpose.
+- Terrain: 256 m heightmap (`models/ares_mars_terrain`, 513 px, z -4..+8.75 m, 5 cm per 8-bit level, pixel 80 = z 0) with a flat takeoff pad (12 m radius, fading to relief by 34 m). Features: 4 m sinuous escarpment NW (delta-front-like), six craters 8-22 m with rims, dune ripple fields, rolling plains (median slope 4 deg, max ~33 deg). Same heightmap drives collision. Flat far-field ring (`models/ares_mars_ground`) to the horizon.
+- Textures: tileable reddish albedo + normal map, 24 m tile (12 m tile repetition was too obvious from altitude). Low orange sun, butterscotch sky.
+- 9 hand-placed rocks near the pad + 70 generated boulders (power-law sizes 0.2-1.4 m, half-buried, clustered on steep ground; none within 9 m of the pad). **`parth`**: astronaut in an EVA suit built from primitives, ~1.8 m, at (4.8 E, 1.4 N) = 5.0 m from takeoff, facing the drone.
+- Generators (seeded, deterministic): `sim/tools/make_mars_textures.py` -> `make_mars_terrain.py` -> `build_mars_world.py`. The 20 MB texture PNGs are gitignored; `launch_sim.sh` regenerates the albedo/normal/rock textures if missing (run `make_mars_terrain.py` and `build_mars_world.py` by hand to regenerate terrain and boulders).
+
+### Checked
+- Rendered with a temporary camera sensor and inspected the images (texture tiles, rocks, Parth, craters, scarp all render). Stock x500 spawned on the pad at z = 0.04 m and PX4 attached (`gz_bridge ... model: x500_0`). User confirmed the look in the Gazebo GUI.
+- Known cosmetic flaws: faint stair-step contours on the scarp (8-bit heightmap; 16-bit is not read by Gazebo's image loader as far as I know, not tested), sparkle on one crater floor (likely normal-map aliasing), thin dark seam at the heightmap edge 128 m out, some texture repetition visible from altitude.
+
+### Problems found (read this)
+1. SDF `<pose>` needs 6 values (x y z roll pitch yaw) or the whole world fails to load, and then `gz service` calls just time out. Check `~/ares/logs/ares_gz_server.log`.
+2. `gz_env.sh` uses an unset `$GZ_SIM_RESOURCE_PATH`; sourcing it under `set -u` fails, so `launch_sim.sh` wraps the source in `set +u`.
+3. The Gazebo GUI window can miss a model that PX4 spawns after the GUI started (`gz sim -g` log: `Unable to move to target. Target: 'x500_0' not found`) and then shows no drone. Fix: restart just the GUI (`pkill -f '^gz sim -g'; gz sim -g`). Camera control without the mouse (WSLg sometimes hides the cursor): `gz service -s /gui/move_to --reqtype gz.msgs.StringMsg --reptype gz.msgs.Boolean --timeout 3000 --req 'data: "x500_0"'` and `/gui/follow` (+ `/gui/follow/offset`, `gz.msgs.Vector3d`).
+4. `gz sdf -k` cannot resolve `model://` via `GZ_SIM_RESOURCE_PATH` (it uses `SDF_PATH`); validate by loading the world instead.
+
 ## HOW TO RELAUNCH (current, full demo)
 ```
 ~/ares/run_offboard_demo.sh

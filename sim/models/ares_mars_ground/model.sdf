@@ -1,0 +1,24 @@
+<?xml version="1.0"?>
+<sdf version="1.9">
+  <model name="ares_mars_ground">
+    <static>true</static>
+    <link name="link">
+      <collision name="c0"><pose>0.0 -564.0 -0.5 0 0 0</pose><geometry><box><size>2000.0 872.0 1</size></box></geometry></collision>
+      <collision name="c1"><pose>0.0 564.0 -0.5 0 0 0</pose><geometry><box><size>2000.0 872.0 1</size></box></geometry></collision>
+      <collision name="c2"><pose>-564.0 0.0 -0.5 0 0 0</pose><geometry><box><size>872.0 256.0 1</size></box></geometry></collision>
+      <collision name="c3"><pose>564.0 0.0 -0.5 0 0 0</pose><geometry><box><size>872.0 256.0 1</size></box></geometry></collision>
+      <visual name="visual">
+        <geometry><mesh><uri>model://ares_mars_ground/meshes/ground.obj</uri></mesh></geometry>
+        <material>
+          <diffuse>1 1 1 1</diffuse>
+          <specular>0.05 0.05 0.05 1</specular>
+          <pbr><metal>
+            <albedo_map>model://ares_mars_ground/materials/textures/mars_albedo.png</albedo_map>
+            <normal_map>model://ares_mars_ground/materials/textures/mars_normal.png</normal_map>
+            <roughness>1.0</roughness><metalness>0.0</metalness>
+          </metal></pbr>
+        </material>
+      </visual>
+    </link>
+  </model>
+</sdf>
