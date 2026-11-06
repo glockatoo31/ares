@@ -1,0 +1,12 @@
+# PX4 source tree (re-clone at v1.17.0, see SETUP_LOG.md)
+PX4-Autopilot/
+
+# Build output
+build/
+*.o
+*.so
+*.ulg
+
+# Downloaded binaries (187 MB QGC AppImage) and runtime logs
+qgc/
+logs/
