@@ -1,5 +1,3 @@
-import math
-
 import pytest
 
 from ares_offboard import trajectory as tj
@@ -53,43 +51,5 @@ def test_bad_inputs():
         tj.plan_mission('square', 5, 5, 5, 0, 1)
 
 
-class _FakePub:
-    def __init__(self):
-        self.msgs = []
-
-    def publish(self, m):
-        self.msgs.append(m)
-
-
-def _node_with_origin(origin_ned):
-    """A bare OffboardMission (no ROS init) just to exercise the converter."""
-    from ares_offboard.offboard_mission import OffboardMission
-    n = object.__new__(OffboardMission)
-    n._origin_ned = origin_ned
-    n.pub_setpoint = _FakePub()
-    n._now_us = lambda: 1
-    return n
-
-
-def test_enu_to_ned_conversion():
-    n = _node_with_origin((1.0, 2.0, 0.5))   # start: N=1, E=2, Down=0.5
-    # 3 m East, 4 m North, 5 m Up, facing East (yaw_enu = 0)
-    n._publish_setpoint_enu(3.0, 4.0, 5.0, 0.0)
-    sp = n.pub_setpoint.msgs[-1]
-    assert sp.position[0] == pytest.approx(4.0 + 1.0)    # North = n + start_north
-    assert sp.position[1] == pytest.approx(3.0 + 2.0)    # East  = e + start_east
-    assert sp.position[2] == pytest.approx(0.5 - 5.0)    # Down  = start_down - up  (up is NEGATIVE z)
-    assert sp.yaw == pytest.approx(math.pi / 2)          # facing East in NED = +90 deg
-    assert math.isnan(sp.velocity[0]) and math.isnan(sp.yawspeed)
-
-
-def test_yaw_conversion_cases():
-    n = _node_with_origin((0.0, 0.0, 0.0))
-    cases = [(math.pi / 2, 0.0),      # ENU facing North -> NED yaw 0
-             (0.0, math.pi / 2),      # ENU facing East  -> NED +90
-             (math.pi, -math.pi / 2),  # ENU facing West  -> NED -90
-             (-math.pi / 2, math.pi)]  # ENU facing South -> NED +-180
-    for yaw_enu, expected in cases:
-        n._publish_setpoint_enu(0, 0, 0, yaw_enu)
-        got = n.pub_setpoint.msgs[-1].yaw
-        assert abs(math.atan2(math.sin(got - expected), math.cos(got - expected))) < 1e-5, yaw_enu
+# The ENU -> NED converter tests that used to live here (position axes, yaw cases) moved with the code to
+# ares_bridge/tests/test_conversions.py (same cases, now on the pure function conversions.enu_setpoint_to_ned).

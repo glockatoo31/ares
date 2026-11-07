@@ -56,6 +56,7 @@ rm -f /tmp/px4_lock-0 /tmp/px4-sock-0
 # ---------- process management ----------
 PIDS=()          # process-group leaders we started (each via setsid)
 NODE_PID=""
+BRIDGE_PID=""
 STARTED_QGC=0
 STOP_REQUESTS=0
 CLEANED=0
@@ -79,6 +80,8 @@ on_signal() {
       kill -INT "$NODE_PID" 2>/dev/null   # the node's own second-signal path
       FORCE=1
     fi
+  elif [ "$STOP_REQUESTS" -eq 1 ] && [ -n "$BRIDGE_PID" ] && kill -0 "$BRIDGE_PID" 2>/dev/null; then
+    echo; echo ">>> Client already stopped; the bridge is landing the drone. Ctrl+C again to quit immediately."
   else
     FORCE=1
   fi
@@ -152,27 +155,42 @@ wait_for 30 "/fmu topics in ROS 2 (agent connection)" \
   bash -c 'ros2 topic list 2>/dev/null | grep -q "/fmu/out/vehicle_status_v1"' || exit 1
 echo "    ROS 2 sees PX4's /fmu topics."
 
-# ---------- 4. the offboard node ----------
+# ---------- NODES: ares_bridge (talks to PX4) + mission client (talks only to the bridge) ----------
 if [ "$#" -eq 0 ]; then
   set -- -p mission:=square -p height:=5.0 -p square_side:=8.0 -p speed:=1.0 -p hover_time:=10.0
 fi
-echo ">>> [4/4] Starting ares_offboard node: $*"
-echo "    Watch the Gazebo window. Ctrl+C = land and quit."
-# Run the node's executable directly (not via `ros2 run`): we must signal and wait on the REAL
-# node process, otherwise a wrapper could exit on Ctrl+C while the drone is still landing.
-NODE_EXE="$ARES/ros2_ws/install/ares_offboard/lib/ares_offboard/offboard_mission"
-[ -x "$NODE_EXE" ] || { echo "ERROR: $NODE_EXE not found; build with colcon (SETUP_LOG.md task D)"; exit 1; }
-start_group "$LOGS/demo_node.log" "$NODE_EXE" --ros-args "$@"
+echo ">>> [4/4] Starting ares_bridge (arming, offboard, landing) and the mission client: $*"
+echo "    Watch the Gazebo window. Ctrl+C = stop the client; the bridge then lands the drone and quits."
+# Run the executables directly (not via `ros2 run`): we must signal and wait on the REAL processes.
+BRIDGE_EXE="$ARES/ros2_ws/install/ares_bridge/lib/ares_bridge/ares_bridge"
+CLIENT_EXE="$ARES/ros2_ws/install/ares_offboard/lib/ares_offboard/square_client"
+for f in "$BRIDGE_EXE" "$CLIENT_EXE"; do
+  [ -x "$f" ] || { echo "ERROR: $f not found; build with: cd ~/ares/ros2_ws && colcon build (SETUP_LOG.md, ares_bridge)"; exit 1; }
+done
+NODE_GROUP=1   # keep the bridge/client as waitable children
+start_group "$LOGS/demo_bridge.log" "$BRIDGE_EXE" --ros-args -p exit_after_land:=true
+BRIDGE_PID=$LAST_PID
+sleep 2
+start_group "$LOGS/demo_node.log" "$CLIENT_EXE" --ros-args "$@"
 NODE_PID=$LAST_PID
+tail -n +1 -f "$LOGS/demo_bridge.log" --pid="$BRIDGE_PID" 2>/dev/null | sed -u 's/\x1b\[[0-9;]*m//g' &
+TAIL1=$!
 tail -n +1 -f "$LOGS/demo_node.log" --pid="$NODE_PID" 2>/dev/null | sed -u 's/\x1b\[[0-9;]*m//g' &
-TAIL_PID=$!
+TAIL2=$!
 
-# wait for the node to finish (the INT/TERM trap interrupts 'wait', so loop)
+# wait for the client to finish (the INT/TERM trap interrupts 'wait', so loop), then for the bridge to land and exit
 while kill -0 "$NODE_PID" 2>/dev/null; do
   wait "$NODE_PID" 2>/dev/null
   [ "$FORCE" = "1" ] && break
 done
 wait "$NODE_PID" 2>/dev/null; RC=$?
-sleep 1; kill "$TAIL_PID" 2>/dev/null
-echo ">>> Node finished (exit code $RC)."
+echo ">>> Client finished (exit code $RC); the bridge now lands and disarms the drone..."
+while kill -0 "$BRIDGE_PID" 2>/dev/null; do
+  wait "$BRIDGE_PID" 2>/dev/null
+  if [ "$FORCE" = "1" ]; then kill -INT "$BRIDGE_PID" 2>/dev/null; kill -INT "$BRIDGE_PID" 2>/dev/null; break; fi
+done
+wait "$BRIDGE_PID" 2>/dev/null; BRC=$?
+[ "$RC" -eq 0 ] && RC=$BRC
+sleep 1; kill "$TAIL1" "$TAIL2" 2>/dev/null
+echo ">>> Done (exit code $RC)."
 exit "$RC"

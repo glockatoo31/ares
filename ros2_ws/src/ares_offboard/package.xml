@@ -3,12 +3,14 @@
 <package format="3">
   <name>ares_offboard</name>
   <version>0.1.0</version>
-  <description>ARES: PX4 offboard demo (arm, takeoff, hover, fly a square, land) in ENU with one NED conversion point.</description>
+  <description>ARES: mission client (hover, square) that publishes ENU setpoints to ares_bridge.</description>
   <maintainer email="joeyfield013@gmail.com">joeyfield013</maintainer>
   <license>Apache-2.0</license>
 
   <depend>rclpy</depend>
-  <depend>px4_msgs</depend>
+  <depend>ares_msgs</depend>
+  <depend>nav_msgs</depend>
+  <depend>std_msgs</depend>
 
   <test_depend>python3-pytest</test_depend>
 

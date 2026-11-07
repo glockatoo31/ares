@@ -14,12 +14,12 @@ setup(
     zip_safe=True,
     maintainer='joeyfield013',
     maintainer_email='joeyfield013@gmail.com',
-    description='ARES PX4 offboard demo (ENU API, NED conversion in one place).',
+    description='ARES mission client (hover, square): publishes ENU setpoints for ares_bridge.',
     license='Apache-2.0',
     tests_require=['pytest'],
     entry_points={
         'console_scripts': [
-            'offboard_mission = ares_offboard.offboard_mission:main',
+            'square_client = ares_offboard.square_client:main',
         ],
     },
 )
