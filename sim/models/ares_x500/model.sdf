@@ -9,6 +9,29 @@
       <parent>base_link</parent><child>camera_link</child>
       <pose relative_to="base_link">0.34 0 0.045 0 0 0</pose>
     </joint>
+    <!-- Downward rangefinder (Task 5-C), pattern of PX4 x500_lidar_down; numbers from sim/rangefinder_spec.yaml -->
+    <include merge="true"><uri>model://LW20</uri><pose relative_to="base_link">0 0 -0.079 0 1.57 0</pose></include>
+    <joint name="lidar_model_joint" type="fixed"><parent>base_link</parent><child>lw20_link</child><pose relative_to="base_link">0 0 0 0 0 0</pose></joint>
+    <joint name="lidar_sensor_joint" type="fixed"><parent>base_link</parent><child>lidar_sensor_link</child></joint>
+    <link name="lidar_sensor_link">
+      <pose relative_to="base_link">0 0 -0.05 0 1.57 0</pose>
+      <inertial><mass>0.001</mass><inertia><ixx>0.00001</ixx><iyy>0.00001</iyy><izz>0.00001</izz><ixy>0</ixy><ixz>0</ixz><iyz>0</iyz></inertia></inertial>
+      <sensor name="lidar" type="gpu_lidar">
+        <gz_frame_id>rangefinder_link</gz_frame_id>
+        <pose>0 0 0 3.14 0 0</pose>
+        <update_rate>50</update_rate>
+        <ray>
+          <scan>
+            <horizontal><samples>1</samples><resolution>1</resolution><min_angle>0</min_angle><max_angle>0</max_angle></horizontal>
+            <vertical><samples>1</samples><resolution>1</resolution><min_angle>0</min_angle><max_angle>0</max_angle></vertical>
+          </scan>
+          <range><min>0.1</min><max>40.0</max><resolution>0.01</resolution></range>
+          <noise type="gaussian"><mean>0.0</mean><stddev>0.02</stddev></noise>
+        </ray>
+        <always_on>1</always_on>
+        <visualize>false</visualize>
+      </sensor>
+    </link>
     <!-- Ground truth (Task 5-A): Gazebo's world pose of this model, ENU, odom -> base_link. 3-D, sim-time stamps, every 4 ms physics step.
          Only ares_virtual_sensors and evaluation tools may use it (scripts/check_truth_use.sh enforces that). -->
     <plugin filename="gz-sim-odometry-publisher-system" name="gz::sim::systems::OdometryPublisher">

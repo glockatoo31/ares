@@ -1,0 +1,17 @@
+# ARES downward single-beam rangefinder (Task 5-C).  *** Single source of truth for rangefinder numbers. ***
+# Pattern copied from PX4 v1.17's x500_lidar_down model (Tools/simulation/gz/models/x500_lidar_down): stock x500 + LW20 body model +
+# a `lidar_sensor_link` carrying a gpu_lidar sensor named `lidar`. PX4's gz_bridge looks up exactly
+# /world/<world>/model/<model>/link/lidar_sensor_link/sensor/lidar/scan and republishes it as the uORB `distance_sensor` that EKF2 can fuse.
+# All values are PLACEHOLDERS until real hardware is selected (then edit this file and re-run sim/tools/build_ares_x500.py).
+sensor:
+  rate_hz: 50            # typical lidar altimeter output rate (placeholder)
+  range_min_m: 0.1       # requested spec: about 0.1 .. 40 m
+  range_max_m: 40.0
+  resolution_m: 0.01
+  noise_stddev_m: 0.02   # Gaussian, placeholder (PX4's stock model has none)
+mount:                   # in base_link (FLU), metres: under the airframe centre, as in the PX4 model
+  xyz: [0.0, 0.0, -0.05]
+  body_model_xyz: [0.0, 0.0, -0.079]   # LW20 visual/collision body
+names:
+  gz_frame_id: rangefinder_link        # ROS frame_id of the sensor
+  ros_topic: /sim/sensors/range_down   # sensor_msgs/Range from ros_gz_bridge (gz.msgs.LaserScan)

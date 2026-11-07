@@ -47,6 +47,19 @@ So PX4 messages cannot be compared with Gazebo-stamped ones by their header/`tim
 | `/clock` | rosgraph_msgs/Clock | 250 Hz by wall clock | sim | 4 ms physics step |
 | camera topics | Image, CameraInfo | 30 Hz | sim | see SETUP_LOG.md Task 3-C |
 
-## Open decision (needs you)
-1. **Full-rate IMU for datasets.** The only IMU on ROS 2 is the decimated `sensor_combined`. Option A (recommended, no PX4 change): bridge the Gazebo 250 Hz IMU. Its message contains the world orientation (ground truth), so it would go through a small relay inside `ares_virtual_sensors` that strips the orientation and republishes `sensor_msgs/Imu` (FLU, 250 Hz, sim time). Option B: export `vehicle_imu` over DDS (PX4 tree change, rebuild).
-2. **Barometer over DDS.** Keep the bridged Gazebo sensor (current), or add `sensor_baro`/`vehicle_air_data` to `dds_topics.yaml`.
+## 5. Full-rate IMU: `/sim/sensors/imu` (`sensor_msgs/Imu`)  (added in Task 5-C, answers the decision above)
+- Source: the Gazebo IMU sensor (the one PX4's simulator bridge feeds to EKF2), bridged to `/sim/ground_truth/imu_raw`, then `ares_virtual_sensors/imu_relay` strips the world orientation (ground truth) and republishes it. Only that relay may subscribe to `imu_raw` (`scripts/check_truth_use.sh` checks).
+- **Rate**: exactly **250 Hz** by stamps (median dt 4.00 ms, max gap 4.0 ms), every simulator step, nothing dropped. **Timestamp**: Gazebo sim time of the sample.
+- **Units**: rad/s, m/s^2. **Frame**: **FLU** body (`base_link`). Specific force: level at rest the accelerometer reads **z = +9.80** (measured mean 9.800); the PX4 topic in FRD reads -9.806 from the same sensor.
+- **Noise (measured)**: accel z std 0.0067 m/s^2, gyro z std 0.00087 rad/s, matching the SDF. `*_covariance` fields carry the per-sample variances. `orientation_covariance[0] = -1` = no orientation.
+- When the real IMU is chosen, edit the noise in the model and re-check this section.
+
+## 6. Real downward rangefinder: `/sim/sensors/range_down` (`sensor_msgs/Range`)
+- **Model**: single-beam `gpu_lidar` on `ares_x500`, built exactly like PX4 v1.17's stock `x500_lidar_down` (LW20 body, `lidar_sensor_link`, sensor named `lidar`), with our numbers from `sim/rangefinder_spec.yaml`: **0.1 to 40 m**, **50 Hz**, Gaussian noise sigma 0.02 m. All are placeholders until hardware is chosen (change the yaml, run `sim/tools/build_ares_x500.py`).
+- **Units**: metres, distance along the beam from the sensor. **Frame**: `rangefinder_link` (static TF from `base_link`, translation (0, 0, -0.05), beam = +x pointing straight down when level). **Timestamp**: Gazebo sim time, exactly 50.0 Hz (max gap 20 ms). Out-of-range returns come as inf by Gazebo's convention (not observed in flight, max seen 5.07 m).
+- **Measured**: on the pad it reads 0.178 m (std 0.0197 m, so the sensor sits 0.178 m above the ground: this is the mount offset the virtual range must include); at a 5 m hover it read 5.006 m.
+- **PX4 receives it as a distance sensor**: PX4's gz bridge subscribes to `/world/<w>/model/<m>/link/lidar_sensor_link/sensor/lidar/scan` and publishes uORB `distance_sensor`. From the ulog of a 5 m hover: 2505 samples at **49.8 Hz**, min 0.1, max 40, `orientation = 25` (= `ROTATION_DOWNWARD_FACING`, the only orientation EKF2 accepts as a height sensor, `EKF2.cpp` line ~2558), `variance 0` (PX4 does not use it; EKF2 uses `EKF2_RNG_NOISE`). **EKF2 already fused it**: `estimator_aid_src_rng_hgt` is fused 99 % of the time in default conditional mode (`EKF2_RNG_CTRL`). No PX4 parameters were changed.
+- Not exported over DDS by PX4 (it is an input to the estimator); the ROS copy comes from Gazebo, the PX4 copy from the same Gazebo message.
+
+## Decisions taken (user, 2026-11-07)
+Full-rate IMU via the Gazebo sensor + orientation-stripping relay (no PX4 change); barometer stays the bridged Gazebo sensor. Both to be revisited when real hardware is selected.
