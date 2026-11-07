@@ -73,3 +73,17 @@ def test_pitch_up_is_pitch_up():
 def test_vector_conversions():
     assert c.velocity_ned_to_enu([1, 2, 3]) == [2, 1, -3]
     assert c.angular_velocity_frd_to_flu([1, 2, 3]) == [1, -2, -3]
+
+
+def test_enu_to_ned_quaternion_roundtrip():
+    for q in ([0.8, 0.1, -0.3, 0.5], [1.0, 0.0, 0.0, 0.0], [0.5, 0.5, 0.5, 0.5]):
+        q = list(np.array(q) / np.linalg.norm(q))
+        back = c.quat_px4_from_enu_flu(c.quat_enu_flu_from_px4_q(q))
+        assert back == pytest.approx(q, abs=1e-9)
+
+
+def test_enu_flu_facing_east_is_ned_yaw_90():
+    # ENU yaw 0 (facing East), level -> PX4 yaw +90 degrees (East in NED)
+    q = c.quat_px4_from_enu_flu([1.0, 0.0, 0.0, 0.0])
+    assert q == pytest.approx([math.cos(math.pi / 4), 0.0, 0.0, math.sin(math.pi / 4)], abs=1e-9)
+    assert c.position_enu_to_ned([1.0, 2.0, 3.0]) == [2.0, 1.0, -3.0]

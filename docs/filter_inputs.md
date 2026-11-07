@@ -20,7 +20,7 @@ Start order (sim running first): `ros2 launch ares_virtual_sensors sim_bridges.l
 | Role | Topic | Notes |
 |---|---|---|
 | Truth | `/sim/ground_truth/odom`, `/sim/ground_truth/imu_bias` | pose 250 Hz exact ENU/FLU; the injected IMU biases. **Evaluation tools and sensor emulators only** (`scripts/check_truth_use.sh`) |
-| Baseline estimator | `/state/odom` | PX4's EKF2 output, ENU/FLU, with covariance; stamped on receipt in sim time. EKF2 now ignores the barometer and takes height from the lidar (`sim/px4_params.txt`), **but still fuses GNSS and the magnetometer**, which Mars does not have, so it is only a partly Mars-valid baseline (`docs/sensors.md` section 10) |
+| Baseline estimator | `/state/odom` | PX4's EKF2 output, ENU/FLU, with covariance; stamped on receipt in sim time. In the default Mars configuration it uses **only VIO (external vision), lidar height and the IMU** (no baro, GNSS or magnetometer), see `docs/sensors.md` section 10. Measured on an `est_square` flight: position error vs truth RMS 0.36 m (max 0.45), yaw RMS 0.43 deg. Because PX4 trusts the VIO, **the vehicle itself flies on the drifting VIO** |
 | PX4's own IMU | `/fmu/out/sensor_combined` | **decimated, do not integrate it** (use `/sim/sensors/imu`) |
 | PX4 internals | `/fmu/out/vehicle_odometry`, `vehicle_attitude`, `estimator_status_flags`, ulog | PX4 stamps are wall-clock epoch, not sim time |
 

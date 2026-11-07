@@ -36,6 +36,7 @@ from px4_msgs.msg import OffboardControlMode, TrajectorySetpoint, VehicleCommand
 
 from ares_bridge import conversions
 from ares_bridge.px4_odom import Px4OdomPublisher
+from ares_bridge.vio_forward import VioForwarder
 
 PX4_MODE_OFFBOARD = 6.0   # PX4 custom main mode for offboard (DO_SET_MODE param2)
 STREAM_RATE_HZ = 20.0
@@ -57,6 +58,8 @@ class AresBridge(Node):
         self.declare_parameter('odom_stamp_source', 'ros')       # 'ros' = node clock at receipt (run with use_sim_time:=true in the sim); 'px4' = PX4 timestamp_sample (wall-clock epoch via the DDS agent)
         self.declare_parameter('odom_frame', 'odom')
         self.declare_parameter('base_frame', 'base_link')
+        self.declare_parameter('forward_vio', False)             # give PX4 the VIO as external vision (Mars baseline: no GNSS/mag/baro)
+        self.declare_parameter('vio_topic', '/virtual/vio/odom')
         g = lambda n: self.get_parameter(n).value
         self.cmd_timeout = float(g('cmd_timeout_s'))
         self.arm_timeout = float(g('arm_timeout_s'))
@@ -67,6 +70,7 @@ class AresBridge(Node):
         # ---- state estimate path (read-only; independent of the command path below) ----
         self.odom = Px4OdomPublisher(self, g('estimate_source'), g('px4_odom_topic'), '/state/odom',
                                      g('odom_stamp_source'), g('odom_frame'), g('base_frame'))
+        self.vio_forward = VioForwarder(self, g('vio_topic'), g('base_frame')) if g('forward_vio') else None
         # ---- command path ----
         self.create_subscription(VehicleStatus, g('px4_status_topic'), self._on_status, px4_out)
         self.create_subscription(Setpoint, g('cmd_topic'), self._on_cmd, 10)

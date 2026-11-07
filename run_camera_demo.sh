@@ -161,7 +161,10 @@ echo ">>> [3/7] Starting Mars world + PX4 SITL + ares_x500 (takes ~45-60 s)..."
 # stdin is kept open (tail) so the pxh> console does not exit; nothing is typed into it. No GUI here: it starts last (step 6).
 # PX4's shell reads stdin: the parameters in sim/px4_params.txt (override with PX4_PARAMS_FILE=...) are typed into it once PX4 has booted,
 # then the pipe stays open (tail) so the pxh> console does not exit. The PX4 source tree is not touched.
-PX4_PARAMS_FILE="${PX4_PARAMS_FILE:-$ARES/sim/px4_params.txt}"
+# BASELINE=mars (default): PX4 flies on VIO (external vision) + lidar height + IMU, no GNSS/magnetometer/barometer (sim/px4_params_mars.txt).
+# BASELINE=partial: baro off and lidar height, but GNSS and magnetometer still on (sim/px4_params_partial.txt).
+BASELINE="${BASELINE:-mars}"
+PX4_PARAMS_FILE="${PX4_PARAMS_FILE:-$ARES/sim/px4_params_$BASELINE.txt}"
 start_group "$LOGS/camera_demo_sim.log" bash -c "{ cat '$PX4_PARAMS_FILE'; exec tail -f /dev/null; } | HEADLESS=1 MODEL=ares_x500 '$ARES/sim/launch_sim.sh'"
 wait_for 180 "PX4 'Ready for takeoff' (needs Gazebo + QGC; see $LOGS/camera_demo_sim.log)" \
   grep -q 'Ready for takeoff' "$LOGS/camera_demo_sim.log" || { echo "Last sim log lines:"; tail -n 8 "$LOGS/camera_demo_sim.log" | cut -c1-140; exit 1; }
@@ -210,6 +213,14 @@ else
   echo ">>> [6/7] GUI=0: not starting the Gazebo window."
 fi
 
+# ---------- 6b. virtual sensors (VIO, depth range, lidar): needed BEFORE arming when PX4 flies on the VIO ----------
+echo ">>> [6b] Starting ares_virtual_sensors (VS_ARGS='${VS_ARGS:-}')..."
+start_group "$LOGS/camera_demo_vs.log" ros2 launch ares_virtual_sensors virtual_sensors.launch.py camera_tf:=false ${VS_ARGS:-}
+wait_for 40 "/virtual/vio/odom" bash -c 'ros2 topic list 2>/dev/null | grep -q "^/virtual/vio/odom$"' || exit 1
+FWD=false; [ "$BASELINE" = "mars" ] && FWD=true
+echo "    virtual sensors are up; forwarding the VIO to PX4 as external vision: $FWD"
+sleep 3
+
 # ---------- NODES: ares_bridge (talks to PX4) + mission client (talks only to the bridge) ----------
 if [ "$#" -eq 0 ]; then
   set -- -p mission:=square -p height:=2.0 -p square_side:=8.0 -p speed:=1.0 -p hover_time:=6.0
@@ -223,7 +234,7 @@ for f in "$BRIDGE_EXE" "$CLIENT_EXE"; do
   [ -x "$f" ] || { echo "ERROR: $f not found; build with: cd ~/ares/ros2_ws && colcon build (SETUP_LOG.md, ares_bridge)"; exit 1; }
 done
 NODE_GROUP=1   # keep the bridge/client as waitable children
-start_group "$LOGS/camera_demo_bridge.log" "$BRIDGE_EXE" --ros-args -p exit_after_land:=true -p use_sim_time:=true
+start_group "$LOGS/camera_demo_bridge.log" "$BRIDGE_EXE" --ros-args -p exit_after_land:=true -p use_sim_time:=true -p forward_vio:=$FWD
 BRIDGE_PID=$LAST_PID
 sleep 2
 start_group "$LOGS/camera_demo_node.log" "$CLIENT_EXE" --ros-args -p use_sim_time:=true "$@"

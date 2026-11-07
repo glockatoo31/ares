@@ -27,7 +27,7 @@ class Eval(Node):
     def __init__(self):
         super().__init__('ares_eval_check', parameter_overrides=[Parameter('use_sim_time', value=True)])
         q = QoSProfile(depth=200, reliability=ReliabilityPolicy.BEST_EFFORT)
-        self.d = {k: [] for k in ('truth', 'vio', 'vio_p', 'rng', 'rng_p', 'lid', 'lid_p', 'gzlid', 'imu', 'imu_raw', 'imu_bias', 'depth')}
+        self.d = {k: [] for k in ('truth', 'vio', 'vio_p', 'rng', 'rng_p', 'lid', 'lid_p', 'gzlid', 'imu', 'imu_raw', 'imu_bias', 'est', 'depth')}
         self.arr = {k: [] for k in self.d}      # arrival sim time
         self.sub(Odometry, '/sim/ground_truth/odom', 'truth', lambda m: (st(m.header), m.pose.pose.position.x, m.pose.pose.position.y, m.pose.pose.position.z,
                                                                        m.pose.pose.orientation.x, m.pose.pose.orientation.y, m.pose.pose.orientation.z, m.pose.pose.orientation.w), q)
@@ -43,6 +43,8 @@ class Eval(Node):
         self.sub(Imu, '/sim/ground_truth/imu_raw', 'imu_raw', imu6, q)
         self.sub(ImuBias, '/sim/ground_truth/imu_bias', 'imu_bias', lambda m: (st(m.header), m.gyro_bias.x, m.gyro_bias.y, m.gyro_bias.z,
                                                                                m.accel_bias.x, m.accel_bias.y, m.accel_bias.z), q)
+        self.sub(Odometry, '/state/odom', 'est', lambda m: (st(m.header), m.pose.pose.position.x, m.pose.pose.position.y, m.pose.pose.position.z,
+                                                              m.pose.pose.orientation.x, m.pose.pose.orientation.y, m.pose.pose.orientation.z, m.pose.pose.orientation.w), q)
         self.sub(Image, '/camera/camera/depth/image_rect_raw', 'depth', self.depth_centre, q)
 
     def sub(self, typ, topic, key, fn, q):
@@ -122,6 +124,17 @@ def main():
         d = A['rng'][ok, 1] - r[ok]
         big = np.abs(d) > 0.5
         print(f'  default range: noise std (excluding {big.sum()} outliers of {ok.sum()}) {d[~big].std() * 100:.2f} cm; outlier fraction {big.mean():.3f}')
+    # PX4's own estimate (/state/odom) against truth
+    if len(A['est']) > 10:
+        te = A['est'][:, 0]
+        ok = (te >= T[0, 0]) & (te <= T[-1, 0])
+        tr_ = np.stack([interp(T[:, 0], T[:, i], te[ok]) for i in (1, 2, 3)], 1)
+        e = np.linalg.norm(A['est'][ok, 1:4] - tr_, axis=1)
+        yaw = lambda q: np.arctan2(2 * (q[:, 3] * q[:, 2] + q[:, 0] * q[:, 1]), 1 - 2 * (q[:, 1] ** 2 + q[:, 2] ** 2))
+        qt = np.stack([interp(T[:, 0], T[:, i], te[ok]) for i in (4, 5, 6, 7)], 1)
+        ye = np.angle(np.exp(1j * (yaw(A['est'][ok, 4:8]) - yaw(qt))))
+        print(f'  PX4 estimate vs truth: position error RMS {np.sqrt((e ** 2).mean()):.3f} m, max {e.max():.3f} m, final {e[-1]:.3f} m; '
+              f'yaw error RMS {np.degrees(np.sqrt((ye ** 2).mean())):.2f} deg, max {np.degrees(np.abs(ye).max()):.2f} deg (n={ok.sum()})')
     # lidar: perfect virtual vs the Gazebo lidar (same geometry, Gazebo adds sigma 0.02 noise), default vs perfect
     if len(A['lid_p']) and len(A['gzlid']):
         tq = A['gzlid'][:, 0]

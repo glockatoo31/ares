@@ -100,3 +100,15 @@ def angular_velocity_frd_to_flu(w):
 def yaw_enu_from_quat_enu_flu(q):
     w, x, y, z = q
     return math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
+
+
+# ----- ENU/FLU -> NED/FRD (needed to give PX4 an external-vision pose) --------------------------------------------------
+def position_enu_to_ned(p):
+    e, n, u = p
+    return [n, e, -u]
+
+
+def quat_px4_from_enu_flu(q_enu_flu_wxyz):
+    """Inverse of quat_enu_flu_from_px4_q: rotation FLU body -> ENU world  =>  (w, x, y, z) of FRD body -> NED world.
+    R_ned_frd = R_ned_enu * R_enu_flu * R_flu_frd; both constant matrices are their own inverses."""
+    return matrix_to_quat_wxyz(R_ENU_NED @ quat_wxyz_to_matrix(q_enu_flu_wxyz) @ R_FRD_FLU)
