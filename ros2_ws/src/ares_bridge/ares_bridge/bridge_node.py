@@ -54,7 +54,7 @@ class AresBridge(Node):
         self.declare_parameter('estimate_source', 'px4_ekf2')   # which estimate feeds /state/odom
         self.declare_parameter('px4_odom_topic', '/fmu/out/vehicle_odometry')
         self.declare_parameter('px4_status_topic', '/fmu/out/vehicle_status_v1')
-        self.declare_parameter('odom_stamp_source', 'px4')       # 'px4' (measurement time, sim clock) or 'ros'
+        self.declare_parameter('odom_stamp_source', 'ros')       # 'ros' = node clock at receipt (run with use_sim_time:=true in the sim); 'px4' = PX4 timestamp_sample (wall-clock epoch via the DDS agent)
         self.declare_parameter('odom_frame', 'odom')
         self.declare_parameter('base_frame', 'base_link')
         g = lambda n: self.get_parameter(n).value

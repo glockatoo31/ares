@@ -43,8 +43,8 @@ class Px4OdomPublisher:
             return  # no valid estimate yet
         out = Odometry()
         if self._stamp_source == 'px4':
-            # timestamp_sample = when the estimate refers to (PX4 clock). In SITL with Gazebo PX4's clock IS
-            # the Gazebo sim clock, so this matches the camera stamps (checked in SETUP_LOG.md).
+            # timestamp_sample = when the estimate refers to, but the DDS agent hands it over as WALL-CLOCK epoch, not Gazebo sim
+            # time (measured, SETUP_LOG.md Task 5-A), so it does not line up with camera/truth stamps. Prefer 'ros'.
             us = m.timestamp_sample if m.timestamp_sample else m.timestamp
             out.header.stamp = Time(nanoseconds=int(us) * 1000).to_msg()
         else:

@@ -47,7 +47,7 @@ set -u
 for tool in MicroXRCEAgent ros2 rviz2 gz; do
   command -v "$tool" >/dev/null || { echo "ERROR: '$tool' not found (see SETUP_LOG.md)"; exit 1; }
 done
-for f in "$ARES/sim/launch_sim.sh" "$ARES/sim/models/ares_x500/model.sdf" "$ARES/sim/ares.rviz" "$ARES/ros2_ws/install/ares_camera/share/ares_camera/launch/camera.launch.py"; do
+for f in "$ARES/sim/launch_sim.sh" "$ARES/sim/models/ares_x500/model.sdf" "$ARES/sim/ares.rviz" "$ARES/ros2_ws/install/ares_camera/share/ares_camera/launch/camera.launch.py" "$ARES/sim/sim_bridge.yaml"; do
   [ -e "$f" ] || { echo "ERROR: missing $f (see SETUP_LOG.md Tasks 3-A..3-E; run python3 ~/ares/sim/tools/build_ares_x500.py and colcon build)"; exit 1; }
 done
 OLD=$(pgrep -f -a '^(gz sim|/home/build/ares/PX4-Autopilot/build/px4_sitl_default/bin/px4|MicroXRCEAgent|/opt/ros/jazzy/lib/ros_gz_bridge/parameter_bridge|rviz2|python3 .*/rqt_view.py|/usr/bin/python3 .*/ares_camera/)' || true)
@@ -175,6 +175,12 @@ wait_for 40 "camera topics (/camera/camera/color/image_raw)" \
   bash -c 'ros2 topic list 2>/dev/null | grep -q "^/camera/camera/color/image_raw$" && ros2 topic list 2>/dev/null | grep -q "^/camera/camera/depth/color/points$"' || exit 1
 echo "    Camera topics are up (/camera/camera/...)."
 
+# ---------- 4b. /clock + ground truth bridge (sim time for the ROS side; truth is for sensor emulators / evaluation only) ----------
+start_group "$LOGS/camera_demo_simbridge.log" ros2 launch ares_virtual_sensors sim_bridges.launch.py
+wait_for 30 "/clock and /sim/ground_truth/odom" \
+  bash -c 'ros2 topic list 2>/dev/null | grep -q "^/clock$" && ros2 topic list 2>/dev/null | grep -q "^/sim/ground_truth/odom$"' || exit 1
+echo "    /clock and /sim/ground_truth/odom are up."
+
 # ---------- 5. viewers ----------
 if [ "$VIEWERS" = "1" ]; then
   echo ">>> [5/7] Starting rqt_image_view (colour, left) and RViz2 (right: colour image, depth cloud, TF)..."
@@ -214,10 +220,10 @@ for f in "$BRIDGE_EXE" "$CLIENT_EXE"; do
   [ -x "$f" ] || { echo "ERROR: $f not found; build with: cd ~/ares/ros2_ws && colcon build (SETUP_LOG.md, ares_bridge)"; exit 1; }
 done
 NODE_GROUP=1   # keep the bridge/client as waitable children
-start_group "$LOGS/camera_demo_bridge.log" "$BRIDGE_EXE" --ros-args -p exit_after_land:=true
+start_group "$LOGS/camera_demo_bridge.log" "$BRIDGE_EXE" --ros-args -p exit_after_land:=true -p use_sim_time:=true
 BRIDGE_PID=$LAST_PID
 sleep 2
-start_group "$LOGS/camera_demo_node.log" "$CLIENT_EXE" --ros-args "$@"
+start_group "$LOGS/camera_demo_node.log" "$CLIENT_EXE" --ros-args -p use_sim_time:=true "$@"
 NODE_PID=$LAST_PID
 tail -n +1 -f "$LOGS/camera_demo_bridge.log" --pid="$BRIDGE_PID" 2>/dev/null | sed -u 's/\x1b\[[0-9;]*m//g' &
 TAIL1=$!
