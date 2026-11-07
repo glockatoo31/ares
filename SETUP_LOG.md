@@ -405,3 +405,14 @@ Earlier, simpler launchers still work: `~/ares/run_offboard_demo.sh` (stock x500
 - The depth image in RViz is drawn with a fixed 0.3-6 m grey scale; pixels with no data (sky, beyond 10 m) are black.
 - Not modelled vs the real D435i: IMU, depth noise, IR projector, aligned-depth stream; frame names and depth encoding for the real driver are from memory (Task 3-C).
 - A level camera at 5 m sees almost no depth data (Task 3-E), hence the 2 m default height.
+
+## Task 5 pre-check: our camera topics vs the real realsense-ros driver (2026-11-07)
+Sources read (branch `ros2-master`, raw.githubusercontent.com/IntelRealSense/realsense-ros/ros2-master/): `README.md`, and in `realsense2_camera/`: `src/base_realsense_node.cpp`, `src/rs_node_setup.cpp`, `src/pointcloud_filter.cpp`, `src/sensor_params.cpp`, `include/constants.h`, `include/base_realsense_node.h`. (Fetched through a fetch agent; one tail section of the README and of base_realsense_node.cpp came back only as a summary and was not relied on.)
+Findings, replacing the "from memory" caveat in Task 3-C:
+- Topics: defaults `camera_namespace:=camera camera_name:=camera` -> `/camera/camera/color/image_raw`, `color/camera_info`, `depth/image_rect_raw`, `depth/camera_info`, `depth/color/points`, `aligned_depth_to_color/image_raw`, `imu`. **Ours match.**
+- Frames: macros build `<camera_name>_<stream>_frame` and `<camera_name>_<stream>_optical_frame`; depth image and cloud use `camera_depth_optical_frame`; colour uses `camera_color_optical_frame`. **Ours match.** (README: `camera_link` = camera_name + `_link`, origin at the left IR sensor.) Not confirmed from source: the STREAM_NAME strings and the default camera_name, so the `depth`/`color` stream words are inferred from the macro pattern.
+- Depth encoding: Z16 -> `TYPE_16UC1`, `ROS_DEPTH_SCALE = 0.001` and `fix_depth_scale` convert to millimetres. **Ours match** (16UC1 mm).
+- Colour: RGB8 or BGR8 depending on the negotiated format; ours is rgb8.
+- Cloud: `xyz` float32 in metres, plus `rgb` when a colour texture is used, frame `camera_depth_optical_frame`, only z>0 points when unordered. **Ours match.**
+- Remaining known differences (unchanged): we do not publish `aligned_depth_to_color`, `imu`, `extrinsics/*`, `metadata`. The real IMU frame on the unified `~/imu` topic is `camera_imu_optical_frame`.
+Result: no code change needed.
