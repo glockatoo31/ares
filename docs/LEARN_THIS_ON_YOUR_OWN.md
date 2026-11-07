@@ -241,12 +241,15 @@ Rule of the project (`CLAUDE.md`): **you write the estimator math**, in `ekf_lab
 
 **The pipeline you are building**
 ```
-truth ─▶ ares_virtual_sensors (noise, bias, delay) ─▶ /sensors/imu, /sensors/camera/...
-                                                        │
+truth ─▶ ares_virtual_sensors (noise, drift, delay) ─▶ /virtual/vio/odom, /virtual/range
+IMU (/sim/sensors/imu) + single-point lidar (/sim/sensors/range_down) ─┐
+                                                        │◀─────────────┘
                                            your EKF (ekf_lab/filters)  ──▶ /ekf/odom
                                                         │
               evaluation tool (truth allowed here) ◀────┘  → error, NEES/NIS, plots
 ```
+
+**What exists today (Task 5)**, with pointers: sensor suite = RealSense (VIO pose + depth range), gyro, accelerometer, single-point lidar; **no barometer, because Mars has no usable air pressure** (`docs/sensors.md`, `docs/filter_inputs.md`). Every error term of the virtual sensors is in `ares_virtual_sensors/config/virtual_sensors.yaml` (zero any, or `perfect:=true`). Five flight profiles with notes on which states each excites: `SETUP_LOG.md` "Task 5-E". Datasets (`~/ares/datasets/*.npz`) come in Task 5-F. Exercise: read `profiles.py` and, for each profile, write down which of position, velocity, attitude, gyro bias and accel bias it makes observable, then compare with the log.
 
 **Order of study**
 1. **Probability basics:** mean, covariance, Gaussian, linear transforms of Gaussians, sampling.
@@ -291,6 +294,12 @@ truth ─▶ ares_virtual_sensors (noise, bias, delay) ─▶ /sensors/imu, /sen
 | Flight code looks perfect in sim | it read ground truth | `scripts/check_truth_use.sh` |
 | A script quits right after "ready" | bash function returned a false exit status (no `return 0`) | read the function's last command |
 | `ros2 run` wrapper exits before the node | signal sent to the wrapper, not the real process | run the node executable directly |
+| PX4 baseline uses a barometer we will not have | EKF2 fuses the simulator's Gazebo air-pressure sensor by default | `docs/sensors.md` open question; EKF2 params `EKF2_BARO_CTRL`, `EKF2_HGT_REF` |
+| Integrating `sensor_combined` loses motion | the topic is decimated (one 4 ms sample every 8-12 ms) | use `/sim/sensors/imu` (250 Hz); `scripts/sensor_rates.py` |
+| PX4 and Gazebo stamps differ by 1.79e9 s | the DDS agent hands PX4 times over as wall-clock epoch, Gazebo uses sim time | `docs/sensors.md` "Clocks"; `/state/odom` is re-stamped on receipt |
+| Vehicle lags the figure-8 by metres in sim only | profile timed with the wall clock while the sim runs at 0.65x | use the ROS clock with `use_sim_time:=true` (`square_client.py`) |
+| Virtual range off by a constant 33 cm | Gazebo's ground at the pad is 0.24 m below the terrain model | `ground.z_offset_m` in `virtual_sensors.yaml`; `scripts/check_virtual_sensors.py` |
+| Ground truth sneaks out through the IMU | the Gazebo IMU message includes world orientation | bridged to `/sim/ground_truth/imu_raw`; only `imu_relay` strips it |
 
 ## Glossary
 
@@ -337,6 +346,12 @@ truth ─▶ ares_virtual_sensors (noise, bias, delay) ─▶ /sensors/imu, /sen
 - **Observability**: whether the sensors make a state determinable at all.
 - **NEES / NIS / RMSE / ATE**: filter consistency against truth / innovation consistency without truth / root-mean-square error / absolute trajectory error.
 - **Monte Carlo**: many randomised runs to get statistics instead of one lucky trajectory.
+- **Specific force**: what an accelerometer measures (acceleration minus gravity); +9.8 m/s^2 on the up axis at rest.
+- **Decimation**: dropping samples from a stream; integrating a decimated stream as if it were continuous loses motion.
+- **Latency vs timestamp**: the header stamp is when the world was measured; the message arrives later. A delay buffer lines them up again.
+- **Slant range**: distance along a tilted sensor axis to the ground; height needs the tilt (attitude) as well.
+- **REP-117 range convention**: out-of-range `sensor_msgs/Range` readings are `+inf` (too far) or `-inf` (too near).
+- **Velocity feed-forward**: sending the planned velocity along with the position setpoint so the controller does not lag the path.
 
 ## Suggested weekly rhythm
 

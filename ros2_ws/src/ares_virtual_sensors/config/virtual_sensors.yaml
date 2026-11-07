@@ -48,16 +48,3 @@ range:                                     # depth camera: range to the ground a
     latency_s: 0.033                       # one frame of processing (assumption)
     latency_jitter_s: 0.0
     dropouts_s: []
-
-baro:                                      # barometric altitude relative to the start point (Up positive)
-  spec:
-    topic: /virtual/baro
-    rate_hz: 50.0                          # = simulator baro rate
-    reported_sigma_m: 0.25
-  errors:
-    white_noise_m: 0.25                    # = the simulator's 3 Pa at sea level (0.083 m per Pa)
-    random_walk_m: 0.01                    # slow drift, 1 sigma per sqrt(s) -> 0.24 m after 600 s (assumption)
-    bias_m: 0.0
-    latency_s: 0.0
-    latency_jitter_s: 0.0
-    dropouts_s: []

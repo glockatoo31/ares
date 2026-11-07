@@ -1,4 +1,4 @@
-"""Virtual sensors (VIO, range, baro) from ground truth.  Needs: sim running, sim bridges (ground truth + /clock), static camera TF.
+"""Virtual sensors (VIO and depth-camera range; no barometer: there is no usable air pressure on Mars) from ground truth.  Needs: sim running, sim bridges (ground truth + /clock), static camera TF.
 Usage: ros2 launch ares_virtual_sensors virtual_sensors.launch.py [perfect:=true] [config_file:=/path/to/other.yaml] [camera_tf:=false]
   perfect:=true   zero EVERY error term in the YAML (perfect sensors)
   camera_tf:=true also start ares_camera's static transform node (set false if camera.launch.py is already running)."""

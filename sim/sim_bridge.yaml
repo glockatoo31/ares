@@ -9,11 +9,6 @@
   ros_type_name: nav_msgs/msg/Odometry
   gz_type_name: gz.msgs.Odometry
   direction: GZ_TO_ROS
-- ros_topic_name: /sim/sensors/air_pressure
-  gz_topic_name: /world/ares_mars/model/ares_x500_0/link/base_link/sensor/air_pressure_sensor/air_pressure
-  ros_type_name: sensor_msgs/msg/FluidPressure
-  gz_type_name: gz.msgs.FluidPressure
-  direction: GZ_TO_ROS
 - ros_topic_name: /sim/sensors/range_down
   gz_topic_name: /world/ares_mars/model/ares_x500_0/link/lidar_sensor_link/sensor/lidar/scan
   ros_type_name: sensor_msgs/msg/Range

@@ -3,7 +3,6 @@
 
   /virtual/vio/odom  nav_msgs/Odometry   camera pose (lever arm from TF), white noise + random-walk drift (position, yaw), latency, dropouts
   /virtual/range     sensor_msgs/Range   depth-camera range to the ground along the optical axis (heightmap terrain, tilt included)
-  /virtual/baro      ares_msgs/BaroAltitude altitude above the start point with noise and slow drift
 
 This node and the evaluation tools are the ONLY readers of ground truth (scripts/check_truth_use.sh).
 Timing rules: each sensor samples the truth on its own regular time grid (interpolated between 250 Hz truth samples, so stamps are
@@ -25,7 +24,6 @@ from rclpy.qos import QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import Range
 from tf2_ros import Buffer, TransformListener
 
-from ares_msgs.msg import BaroAltitude
 from ares_virtual_sensors import geometry as geo
 from ares_virtual_sensors import models
 
@@ -80,18 +78,16 @@ class VirtualSensors(Node):
         cfg = yaml.safe_load(open(os.path.expanduser(self.get_parameter('config_file').value)))
         self.perfect = bool(self.get_parameter('perfect').value)
         if self.perfect:
-            for s in ('vio', 'range', 'baro'):
+            for s in ('vio', 'range'):
                 cfg[s]['errors'] = models.zero_errors(cfg[s]['errors'])
         self.cfg = cfg
         rng = np.random.default_rng(int(cfg.get('seed', 1)))
         self.vio = Sensor(self, cfg['vio']['spec'], cfg['vio']['errors'], rng)
         self.rng_s = Sensor(self, cfg['range']['spec'], cfg['range']['errors'], rng)
-        self.baro = Sensor(self, cfg['baro']['spec'], cfg['baro']['errors'], rng)
         self.rng = rng
 
         ve = cfg['vio']['errors']['random_walk']
         self.vio_drift = models.RandomWalk([ve['pos_xy_m'], ve['pos_xy_m'], ve['pos_z_m'], ve['yaw_rad']], rng)
-        self.baro_drift = models.RandomWalk([cfg['baro']['errors']['random_walk_m']], rng)
 
         # ground model for the range sensor
         g = cfg['range']['spec']['ground']
@@ -112,10 +108,8 @@ class VirtualSensors(Node):
 
         self.pub_vio = self.create_publisher(Odometry, cfg['vio']['spec']['topic'], 10)
         self.pub_range = self.create_publisher(Range, cfg['range']['spec']['topic'], 10)
-        self.pub_baro = self.create_publisher(BaroAltitude, cfg['baro']['spec']['topic'], 10)
         self.prev = None                  # previous truth sample (t, p, q)
         self.t0 = None
-        self.z0 = None
         self.warned_tf = False
         self.create_subscription(Odometry, cfg['truth_topic'], self._on_truth,
                                  QoSProfile(depth=50, reliability=ReliabilityPolicy.BEST_EFFORT))
@@ -136,15 +130,13 @@ class VirtualSensors(Node):
         if self.prev is None:
             self.prev = cur
             self.t0 = t
-            self.z0 = p[2]
-            for s in (self.vio, self.rng_s, self.baro):
+            for s in (self.vio, self.rng_s):
                 s.next_t = t
             return
         if t <= self.prev[0]:
             return
         s0 = self.prev
-        for name, sensor, fn in (('vio', self.vio, self._sample_vio), ('range', self.rng_s, self._sample_range),
-                                 ('baro', self.baro, self._sample_baro)):
+        for name, sensor, fn in (('vio', self.vio, self._sample_vio), ('range', self.rng_s, self._sample_range)):
             while sensor.next_t <= t:
                 f = (sensor.next_t - s0[0]) / (t - s0[0])
                 ts = sensor.next_t
@@ -157,7 +149,7 @@ class VirtualSensors(Node):
                 sensor.next_t = self.t0 + sensor.k * sensor.period
         self.prev = cur
         now = self.get_clock().now().nanoseconds * 1e-9
-        for sensor in (self.vio, self.rng_s, self.baro):
+        for sensor in (self.vio, self.rng_s):
             sensor.flush(now)
 
     def _try_lever(self):
@@ -242,19 +234,6 @@ class VirtualSensors(Node):
         m.variance = float(models.stereo_depth_sigma(zr, max(err['disparity_sigma_px'], 0.08), spec['stereo']['baseline_m'],
                                                      spec['stereo']['focal_px']) ** 2)
         s.emit(self.pub_range, m, ts)
-
-    def _sample_baro(self, s, ts, p, q, dt):
-        spec, err = self.cfg['baro']['spec'], self.cfg['baro']['errors']
-        drift = self.baro_drift.step(dt)
-        if self._in_dropout(s, ts):
-            s.dropped += 1
-            return
-        m = BaroAltitude()
-        m.header.stamp = to_msg_time(ts)
-        m.header.frame_id = 'base_link'
-        m.altitude_m = float((p[2] - self.z0) + drift[0] + err['bias_m'] + self.rng.standard_normal() * err['white_noise_m'])
-        m.variance = float(spec['reported_sigma_m'] ** 2)
-        s.emit(self.pub_baro, m, ts)
 
 
 def main(args=None):

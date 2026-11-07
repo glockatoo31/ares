@@ -29,13 +29,8 @@ So PX4 messages cannot be compared with Gazebo-stamped ones by their header/`tim
 - **Noise (from the SDF, `x500_base`, "modeled after IIM42653")**: gyro white Gaussian sigma 0.000873 rad/s (0.05 deg/s) per 250 Hz sample; accelerometer sigma 0.00637 (x,y) and 0.00686 (z) m/s^2 per sample. **No bias, no random walk** in the simulator model: a bias estimator will find zero bias unless a virtual one is added.
 - Related PX4 outputs (same clock, FRD/NED): `/fmu/out/vehicle_attitude` ~100 Hz (8/12 ms), `/fmu/out/vehicle_odometry` ~100 Hz. These are EKF2 outputs, not sensors.
 
-## 2. Barometer: `/sim/sensors/air_pressure` (`sensor_msgs/FluidPressure`)
-- **Not on PX4's DDS interface.** PX4 v1.17's `dds_topics.yaml` exports `sensor_combined` but neither `sensor_baro` nor `vehicle_air_data`, so there is no barometer topic under `/fmu/out`. Adding one means editing `PX4-Autopilot/src/modules/uxrce_dds_client/dds_topics.yaml` and rebuilding PX4; I did **not** do that (needs your OK). Instead the simulator's own air-pressure sensor is bridged by `ros_gz_bridge` (same sensor PX4's bridge consumes).
-- **Units**: `fluid_pressure` in **pascals**, absolute static pressure (about 101 324 Pa on the pad). `variance` is filled by Gazebo.
-- **Frame**: scalar; `frame_id` is `base_link`.
-- **Timestamp**: Gazebo **sim time** of the sample, exactly every 20 ms (50.0 Hz, max gap 20.0 ms, measured).
-- **Noise (from the SDF, "modeled after BMP390")**: white Gaussian sigma **3 Pa** (about 0.25 m of altitude near sea level). No drift in the simulator model.
-- Altitude from pressure needs a reference (QNH or the start pressure); Part D's `/virtual/baro` publishes altitude directly.
+## 2. Barometer: NOT USED (decision 2026-11-07)
+Mars has no usable air pressure, so the vehicle has no barometer. Nothing barometric is published on ROS: the `/virtual/baro` node output, the `ares_msgs/BaroAltitude` message and the `/sim/sensors/air_pressure` bridge were all removed. (Inside the simulator the stock x500 still carries a Gazebo air-pressure sensor that PX4's own EKF2 consumes: see "Open question: PX4's baseline" below.) Height now comes from the single-point lidar (section 6), the RealSense depth range (section 7) and the VIO.
 
 ## 3. Camera IMU
 **Not present.** (Camera mounting: pitched down 45 degrees since 2026-11-07; see SETUP_LOG.md "Task 5 decision".) The D435i-like camera model (`sim/models/ares_d435i`) has colour and depth sensors only, so there is no `/camera/camera/imu` (checked: the topic is not in the ROS graph, and the Gazebo `camera_imu` topic has no publisher). The real D435i has one; adding it would be a change to `camera_spec.yaml` and the generator.
@@ -61,7 +56,7 @@ So PX4 messages cannot be compared with Gazebo-stamped ones by their header/`tim
 - **PX4 receives it as a distance sensor**: PX4's gz bridge subscribes to `/world/<w>/model/<m>/link/lidar_sensor_link/sensor/lidar/scan` and publishes uORB `distance_sensor`. From the ulog of a 5 m hover: 2505 samples at **49.8 Hz**, min 0.1, max 40, `orientation = 25` (= `ROTATION_DOWNWARD_FACING`, the only orientation EKF2 accepts as a height sensor, `EKF2.cpp` line ~2558), `variance 0` (PX4 does not use it; EKF2 uses `EKF2_RNG_NOISE`). **EKF2 already fused it**: `estimator_aid_src_rng_hgt` is fused 99 % of the time in default conditional mode (`EKF2_RNG_CTRL`). No PX4 parameters were changed.
 - Not exported over DDS by PX4 (it is an input to the estimator); the ROS copy comes from Gazebo, the PX4 copy from the same Gazebo message.
 
-## 7. Virtual sensors (Task 5-D): `/virtual/vio/odom`, `/virtual/range`, `/virtual/baro`
+## 7. Virtual sensors (Task 5-D): `/virtual/vio/odom`, `/virtual/range`
 Node `ares_virtual_sensors` (package `ares_virtual_sensors`), built from ground truth. **All error models are in one file:
 `ros2_ws/src/ares_virtual_sensors/config/virtual_sensors.yaml`.** Each sensor has `spec:` (what it is) and `errors:` (every error term).
 - Perfect sensors: `ros2 launch ares_virtual_sensors virtual_sensors.launch.py perfect:=true` zeroes **every** number in every `errors:` block and empties the dropout lists. Or set any single term to 0 in the yaml. `spec` values (rates, limits, frames, reported sigmas) are never zeroed.
@@ -72,7 +67,6 @@ Node `ares_virtual_sensors` (package `ares_virtual_sensors`), built from ground 
 |---|---|---|---|
 | `/virtual/vio/odom` | nav_msgs/Odometry | 30 Hz | pose of `camera_link` in frame `vio_odom` (ENU, defined equal to the odom frame; `frame_offset` shifts/rotates it). Lever arm and the 45 degree tilt come from TF `base_link -> camera_link`. Twist not provided (covariance -1). Covariance = `reported_sigma`, independent of the true errors so you can test a mis-tuned filter |
 | `/virtual/range` | sensor_msgs/Range | 30 Hz | depth-camera range along the optical axis (camera_link +x) to the ground, frame `camera_depth_frame`, 0.28 to 10 m. Out of range: `+inf` (too far) / `-inf` (too near) per REP-117, or nothing with `out_of_range: drop` |
-| `/virtual/baro` | ares_msgs/BaroAltitude | 50 Hz | altitude above the start point, Up positive (not pressure) |
 
 ### Error models and where each default comes from
 Sources marked **[assumption]** are my engineering choices with no hard citation; replace them when real hardware is chosen.
@@ -87,19 +81,19 @@ Sources marked **[assumption]** are my engineering choices with no hard citation
 | Range outliers | 1 % of samples, uniform in [min, max] | [assumption] (holes, flying pixels, wrong stereo matches) |
 | Range latency | 33 ms | [assumption] one frame |
 | Range bias | 0 | |
-| Baro white noise | 0.25 m | equals the simulator's own sensor, sigma 3 Pa = 0.25 m near sea level (`x500_base` SDF, "modeled after BMP390"). The [BMP390 product page](https://www.bosch-sensortec.com/products/environmental-sensors/pressure-sensors/bmp390/) lists RMS noise 0.02 Pa (lowest bandwidth, highest resolution), so the sim's 3 Pa is conservative |
-| Baro random walk | 0.01 m/sqrt(s) | [assumption]: 0.24 m after 600 s. Same order as the BMP390 relative accuracy "+-0.03 hPa (+-25 cm)", temperature offset coefficient "+-0.6 Pa/K" (about 5 cm/K) and long-term stability "+-0.16 hPa" per 12 months. Real drift is dominated by weather pressure changes, which are not in any sensor spec |
-BMP390 numbers are from the product page; the datasheet PDF could not be read as text. The Intel datasheet itself was unreachable (DNS failure), so Intel figures come from search results quoting Intel pages.
+The Intel datasheet itself was unreachable (DNS failure), so Intel figures come from search results quoting Intel pages.
 
 ### What was verified (flight: square, 5 m height, 8 m sides, default and perfect nodes side by side; `scripts/check_virtual_sensors.py`)
 - **Perfect range vs Gazebo's real depth image (centre pixel)**: mean difference -0.6 cm, std 0.4 cm, max 2.2 cm over 962 samples (range 0.38 to 8.5 m). This validates the ray geometry, the tilt, the lever arm and the terrain model together.
 - **Ground offset found**: the first two flights showed a constant +32.6 cm bias. Cause: Gazebo's ground at the pad is **0.24 m below the heightmap model** (the drone rests with base_link at z = -0.013 and the lidar measures 0.178 m from 0.05 m below base_link, so the ground is at about -0.241). `ground.z_offset_m: -0.24` in the yaml fixes it. Only verified over the flat pad region; over bumpy terrain the offset may differ (to be rechecked in the 50 m flight).
-- **Latency**: VIO arrives 52 ms after its stamp (configured 50 ms), range 38 ms (33), baro 2 ms (0); the extra few ms is the 4 ms truth-message granularity. A perfect VIO is delivered with 5.6 ms mean (0 to 16 ms) delay for the same reason.
+- **Latency**: VIO arrives 52 ms after its stamp (configured 50 ms), range 38 ms (33). The extra few ms is the 4 ms truth-message granularity. A perfect VIO is delivered with 5.6 ms mean (0 to 16 ms) delay for the same reason.
 - **Dropout**: VIO gap of 1.03 s starting 22.9-25.0 s after truth began, as scheduled.
 - **VIO error**: after about 85 s the default-minus-perfect position error was 0.20-0.22 m (expected sqrt(85)*0.02 = 0.18 m horizontally); white-noise estimate 5.6-8.3 mm per axis against 5 mm configured (the estimate also contains drift, so it reads high). Perfect VIO equals the truth camera pose to 0.07 mm mean; one run showed a 55 mm maximum that I attribute to the comparison clamping at the end of the recording window (not re-verified; the tool now masks those samples).
 - **Range noise** 14 cm std over the flight (range-dependent), outlier fraction 1.1-1.2 % (configured 1 %).
-- **Baro**: default-minus-perfect std 0.244 m (configured 0.25); perfect equals truth height changes to 27 mm max in the same flight (also an edge effect of the comparison, not re-verified).
 - `scripts/check_truth_use.sh`: PASS with both virtual-sensor nodes running (only `ares_virtual_sensors*` read the truth).
 
 ## Decisions taken (user, 2026-11-07)
-Full-rate IMU via the Gazebo sensor + orientation-stripping relay (no PX4 change); barometer stays the bridged Gazebo sensor. Both to be revisited when real hardware is selected.
+Full-rate IMU via the Gazebo sensor + orientation-stripping relay (no PX4 change), to be revisited when real hardware is selected. **No barometer** (Mars). Sensor suite: RealSense (VIO + depth range), gyro, accelerometer, single-point lidar.
+
+## Open question: PX4's baseline estimator
+PX4's EKF2 (`/state/odom`) still fuses the simulator's Gazebo barometer by default, so as a baseline it is not a Mars-valid estimator (it has height aiding your suite will not have). Making it Mars-valid means setting EKF2 parameters (for example `EKF2_BARO_CTRL=0`, `EKF2_HGT_REF=2` to use the lidar) which lives in PX4 configuration; not done, waiting for your OK.

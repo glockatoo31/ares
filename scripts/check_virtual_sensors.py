@@ -15,7 +15,6 @@ from rclpy.qos import QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import Image, Range
 from tf2_ros import Buffer, TransformListener
 
-from ares_msgs.msg import BaroAltitude
 
 
 def st(h):
@@ -26,7 +25,7 @@ class Eval(Node):
     def __init__(self):
         super().__init__('ares_eval_check', parameter_overrides=[Parameter('use_sim_time', value=True)])
         q = QoSProfile(depth=200, reliability=ReliabilityPolicy.BEST_EFFORT)
-        self.d = {k: [] for k in ('truth', 'vio', 'vio_p', 'rng', 'rng_p', 'baro', 'baro_p', 'depth')}
+        self.d = {k: [] for k in ('truth', 'vio', 'vio_p', 'rng', 'rng_p', 'depth')}
         self.arr = {k: [] for k in self.d}      # arrival sim time
         self.sub(Odometry, '/sim/ground_truth/odom', 'truth', lambda m: (st(m.header), m.pose.pose.position.x, m.pose.pose.position.y, m.pose.pose.position.z,
                                                                        m.pose.pose.orientation.x, m.pose.pose.orientation.y, m.pose.pose.orientation.z, m.pose.pose.orientation.w), q)
@@ -34,8 +33,6 @@ class Eval(Node):
             self.sub(Odometry, t, k, lambda m: (st(m.header), m.pose.pose.position.x, m.pose.pose.position.y, m.pose.pose.position.z), q)
         for k, t in (('rng', '/virtual/range'), ('rng_p', '/virtual_perfect/range')):
             self.sub(Range, t, k, lambda m: (st(m.header), m.range), q)
-        for k, t in (('baro', '/virtual/baro'), ('baro_p', '/virtual_perfect/baro')):
-            self.sub(BaroAltitude, t, k, lambda m: (st(m.header), m.altitude_m), q)
         self.sub(Image, '/camera/camera/depth/image_rect_raw', 'depth', self.depth_centre, q)
 
     def sub(self, typ, topic, key, fn, q):
@@ -70,7 +67,7 @@ def main():
     print()
     tr = buf.lookup_transform('base_link', 'camera_link', rclpy.time.Time()).transform
     # latency: arrival minus stamp
-    for k in ('vio', 'rng', 'baro', 'vio_p', 'rng_p', 'baro_p'):
+    for k in ('vio', 'rng', 'vio_p', 'rng_p'):
         if len(A[k]):
             lat = np.array(n.arr[k]) - A[k][:, 0]
             print(f'  latency {k:6s}: mean {lat.mean() * 1e3:6.1f} ms  (min {lat.min() * 1e3:.1f}, max {lat.max() * 1e3:.1f})')
@@ -115,13 +112,6 @@ def main():
         d = A['rng'][ok, 1] - r[ok]
         big = np.abs(d) > 0.5
         print(f'  default range: noise std (excluding {big.sum()} outliers of {ok.sum()}) {d[~big].std() * 100:.2f} cm; outlier fraction {big.mean():.3f}')
-    # baro
-    if len(A['baro']) and len(A['baro_p']):
-        tq = A['baro'][:, 0]
-        ref = interp(A['baro_p'][:, 0], A['baro_p'][:, 1], tq)
-        d = A['baro'][:, 1] - ref
-        zt = interp(T[:, 0], T[:, 3], A['baro_p'][:, 0]); zt = zt - zt[0]
-        print(f'  PERFECT baro vs truth height: max {np.abs((A["baro_p"][:, 1] - A["baro_p"][0, 1]) - zt).max() * 1e3:.2f} mm (changes since first sample);  default-perfect: std {d.std():.3f} m, final {d[-1]:.3f} m')
     rclpy.shutdown()
 
 
