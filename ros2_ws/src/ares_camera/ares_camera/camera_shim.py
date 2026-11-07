@@ -13,6 +13,7 @@ import threading
 import numpy as np
 import rclpy
 import yaml
+from rcl_interfaces.msg import ParameterDescriptor
 from rclpy.node import Node
 from sensor_msgs.msg import CameraInfo, Image, PointCloud2, PointField
 
@@ -23,8 +24,8 @@ class CameraShim(Node):
     def __init__(self):
         super().__init__('ares_camera_shim')
         self.declare_parameter('spec_path', os.path.expanduser('~/ares/sim/camera_spec.yaml'))
-        self.declare_parameter('cloud_rate_hz', 10.0)
-        self.declare_parameter('cloud_decimation', 2)
+        self.declare_parameter('cloud_rate_hz', 10.0, ParameterDescriptor(dynamic_typing=True))   # launch args like cloud_rate_hz:=10 arrive as INTEGER
+        self.declare_parameter('cloud_decimation', 2, ParameterDescriptor(dynamic_typing=True))
         self.declare_parameter('publish_cloud', True)
         spec = yaml.safe_load(open(self.get_parameter('spec_path').value))
         self.near, self.far = spec['depth']['near_m'], spec['depth']['far_m']

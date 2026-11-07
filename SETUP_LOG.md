@@ -357,8 +357,51 @@ All streams also published camera_info at 30.0 Hz. Load average 9.8 on 20 cores 
 - `ros2 topic hz` still under-reads image topics (Python deserialisation); use `sim/tools/perf_monitor.py`, or `gz topic -hz` at the Gazebo side.
 - The monitor must wait ~3 s for DDS discovery before counting (otherwise a short run reports 0 messages).
 
-## HOW TO RELAUNCH (current, full demo)
+## Task 3-G: one-command camera demo `~/ares/run_camera_demo.sh`
 ```
-~/ares/run_offboard_demo.sh
+~/ares/run_camera_demo.sh                                   # default: square, 2 m height, 8 m sides, 1 m/s, 6 s hover
+~/ares/run_camera_demo.sh -p mission:=hover -p height:=3.0 -p hover_time:=20.0
+GUI=0 ~/ares/run_camera_demo.sh                             # no Gazebo window
+VIEWERS=0 ~/ares/run_camera_demo.sh                         # no RViz2 / rqt_image_view
+USE_GPU=0 | BUSCH=1 | CLOUD_RATE=10.0 CLOUD_DECIMATION=2     # CPU rendering | Busch start | point-cloud load
 ```
-Before the first run on a new machine: complete Tasks A-D above (ROS 2 Jazzy install script `~/ares/scripts/install_ros2_jazzy.sh`, agent v2.4.3 build + `sudo make install`, `colcon build` of `px4_msgs` v1.17.0 and `ares_offboard` in `~/ares/ros2_ws`).
+Anything after the script name is passed to the node as ROS parameters (table in Task D). It sources ROS 2 and the workspace itself, so it works from a brand-new terminal.
+
+Order (each step waits for the previous one): (1) Micro XRCE-DDS Agent; (2) QGroundControl unless already open (PX4 will not arm without a GCS link; one you opened yourself is left alone); (3) `sim/launch_sim.sh` with `MODEL=ares_x500`, no GUI: Mars world, PX4 SITL, waits for "Ready for takeoff" and the `/fmu` topics in ROS 2; (4) `ros2 launch ares_camera camera.launch.py` (bridge + realsense shim + static TF), waits for `/camera/camera/color/image_raw` and the cloud topic; (5) `sim/tools/rqt_view.py` (colour feed, left, 740x480) and `rviz2 -d sim/ares.rviz` (right: depth image, colour image, colour depth cloud, TF; Fixed Frame `base_link`); (6) the Gazebo window LAST (`sim/gz_gui.sh`, ROS-free), then points its camera at the drone (follows from 4 m behind, 2 m above); (7) the `ares_offboard` node (arm, takeoff, hover, square, land), with its log on screen. Logs: `~/ares/logs/camera_demo_{agent,qgc,sim,camera,rqt,rviz,gui,node}.log`.
+
+Stopping: **Ctrl+C once** = the node lands and disarms the drone, then everything is closed. **Ctrl+C twice** = close everything immediately (node exits with code 2, no landing). Ctrl+C during startup = clean shutdown. A QGC it started itself is closed too.
+
+### Tests (all from a bare environment: `env -i` / a pseudo-terminal, nothing sourced, like a new terminal)
+| # | Scenario | Result |
+|---|----------|--------|
+| 1 | Full run, no interruption (`env -i`) | Square flown, "Landed and disarmed", node exit 0, "Clean: nothing left running". All four windows came up (Gazebo, RViz2, rqt, QGC). |
+| 2 | Real Ctrl+C keystroke (pty) during square leg 2 | "asking the drone to land" -> landed and disarmed in ~7 s -> node exit 0 -> script exit 0 -> clean. |
+| 3 | Ctrl+C right after the simulator starts loading | Clean shutdown, nothing left, exit 1. |
+| 4 | Ctrl+C twice in flight (pty, 2 s apart) | "Second stop request: exiting NOW without landing", node exit 2, everything closed, nothing left. |
+| 5 | A failed start (camera shim crashed): script waited its 40 s limit, printed the reason, shut everything down cleanly. | (this is how bug 1 below was found) |
+Final scripted run with `perf_monitor.py` attached (55 s window): RTF mean 0.975, min 0.936, 0 of 28 samples below 0.9; colour 29.9 / depth 30.0 / camera_info 30.0 Hz and cloud 10.0 Hz per sim-second (wall 30.9 / 30.9 / 31.0 / 10.3); GPU 30 % mean (36 max), 613 MiB; sampled CPU 799 % of 20 cores (gz server 230, px4 120, QGC 91 right after start-up, RViz 99, gz GUI 115, bridge 68, shim 58, rqt 9).
+Caveat: "fresh terminal" was emulated with `env -i`/pty; please run it once from a genuinely new terminal window yourself.
+
+### Bugs found while building it (so the team does not repeat them)
+1. **`ros2 launch ... cloud_rate_hz:=10` crashed the shim**: a launch argument `10` arrives as an INTEGER and the node had declared a DOUBLE (`InvalidParameterTypeException`, node exit 1; only the log shows it). Fix: the shim declares these parameters with `dynamic_typing=True`, and the script passes `10.0`.
+2. **`wait_for` counted loop iterations, not seconds**: each check (`ros2 topic list`, ~2-5 s) made a "40 s" timeout last minutes. It now compares `$SECONDS`.
+3. **Testing Ctrl+C**: a process started in the background from a non-interactive shell (or a Python harness launched that way) inherits "SIGINT ignored", and ignored-on-entry signals cannot be trapped, so `kill -INT` and a naive harness do nothing (a real terminal Ctrl+C is fine). The tests above use a pseudo-terminal with `signal.SIGINT` reset to default in the child.
+4. **A "leftover processes" false alarm**: an unanchored `pgrep -f` matched the shell running my monitoring command (its text contained `bin/px4`, `parameter_bridge`...). All patterns in the script are anchored to the START of the command line.
+5. **rqt window placement**: `rqt_view.py` re-applies its size for the first 15 s (the window appears at a variable time and rqt restores its own saved geometry, which had been 1908x987 and covered RViz).
+6. Bash prints "Killed ..." for every group leader the cleanup KILLs; started groups are `disown`ed (except the node, which the script `wait`s on).
+
+## HOW TO RELAUNCH (current: camera demo in the Mars world)
+```
+~/ares/run_camera_demo.sh
+```
+(Stop with Ctrl+C: once = land first, twice = quit now.) Options and what it starts: Task 3-G above.
+Change the camera or its mount: edit `~/ares/sim/camera_spec.yaml`, run `python3 ~/ares/sim/tools/build_ares_x500.py`, relaunch (Task 3-B). Regenerate the terrain/boulders: `python3 sim/tools/make_mars_terrain.py && python3 sim/tools/build_mars_world.py` (the texture and collision-mesh files are generated and gitignored; `launch_sim.sh` regenerates them if missing).
+Before the first run on a new machine: Tasks A-E above (ROS 2 Jazzy, XRCE agent, `colcon build` of `px4_msgs`, `ares_offboard`, `ares_camera` in `~/ares/ros2_ws`), then `python3 ~/ares/sim/tools/make_mars_textures.py`, `make_mars_terrain.py`, `build_mars_world.py`, `build_ares_x500.py`.
+Earlier, simpler launchers still work: `~/ares/run_offboard_demo.sh` (stock x500, default world, no camera) and `~/ares/run_sim.sh` (stock simulator + QGC only).
+
+### Unresolved / things to know
+- The Gazebo window can still crash in the NVIDIA D3D12 driver on some starts (it is started last on purpose); the demo continues without it, the viewers do not depend on it. Gazebo's GUI also leaks memory over long sessions.
+- RViz2 and the Gazebo GUI each use a full core; `GUI=0` / `VIEWERS=0` if the machine is busy.
+- The depth image in RViz is drawn with a fixed 0.3-6 m grey scale; pixels with no data (sky, beyond 10 m) are black.
+- Not modelled vs the real D435i: IMU, depth noise, IR projector, aligned-depth stream; frame names and depth encoding for the real driver are from memory (Task 3-C).
+- A level camera at 5 m sees almost no depth data (Task 3-E), hence the 2 m default height.

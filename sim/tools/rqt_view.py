@@ -23,7 +23,7 @@ _orig = QApplication.__init__
 
 def _init(self, *a, **k):
     _orig(self, *a, **k)
-    for ms in (1500, 3500):          # twice: rqt restores its saved geometry after start-up
+    for ms in range(1000, 16000, 1000):   # retry for 15 s: the window appears (and rqt restores its saved geometry) at a variable time
         QTimer.singleShot(ms, place)
 
 
