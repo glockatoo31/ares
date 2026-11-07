@@ -5,6 +5,13 @@
 # Times are SIM seconds. Dropout windows count from the first ground-truth message the node sees.
 seed: 1                                    # fixed seed -> repeatable noise (change it for a different realisation)
 truth_topic: /sim/ground_truth/odom        # ground truth is read ONLY here (scripts/check_truth_use.sh enforces this)
+# Sensor suite (decision 2026-11-07): RealSense (VIO + depth range), gyro + accelerometer, single-point lidar. NO barometer (Mars).
+
+ground:                                    # the terrain the range sensors see (shared by the depth range and the lidar)
+  mode: heightmap                          # heightmap = the Mars terrain used by Gazebo (sim/tools/make_mars_terrain.py), or flat
+  z_offset_m: -0.24                        # MEASURED: Gazebo's ground at the pad is 0.24 m below the heightmap model (docs/sensors.md)
+  flat_z_m: 0.0                            # used when mode: flat
+  sim_tools_dir: ~/ares/sim/tools
 
 vio:                                       # camera pose, like the output of a visual-inertial odometry
   spec:
@@ -35,11 +42,6 @@ range:                                     # depth camera: range to the ground a
     min_range_m: 0.28                      # D435 minimum depth at 848x480 (matches camera_spec.yaml near clip)
     max_range_m: 10.0                      # max-range cutoff (matches camera_spec.yaml far clip)
     out_of_range: inf                      # inf = publish +inf (too far) / -inf (too near), REP-117; drop = publish nothing
-    ground:                                # heightmap = the Mars terrain used by Gazebo (sim/tools/make_mars_terrain.py)
-      mode: heightmap                      # or flat
-      z_offset_m: -0.24                    # MEASURED: Gazebo's ground at the pad is 0.24 m below the heightmap model (see docs/sensors.md)
-      flat_z_m: 0.0                        # used when mode: flat
-      sim_tools_dir: ~/ares/sim/tools
     stereo: {baseline_m: 0.05, focal_px: 446.8}          # D435 baseline; focal from camera_spec.yaml (87 deg hfov, 848 px)
   errors:
     disparity_sigma_px: 0.08               # subpixel RMS; noise sigma = z^2 * this / (focal_px * baseline)  -> 1.4 cm at 2 m
@@ -48,3 +50,35 @@ range:                                     # depth camera: range to the ground a
     latency_s: 0.033                       # one frame of processing (assumption)
     latency_jitter_s: 0.0
     dropouts_s: []
+
+lidar:                                     # single-point lidar looking straight down (the real sensor of the suite)
+  spec:
+    topic: /virtual/lidar
+    rate_hz: 50.0                          # = rangefinder_spec.yaml
+    frame_id: rangefinder_link             # beam = this frame's +x (static TF from sim_bridges.launch.py)
+    sensor_frame: rangefinder_link
+    base_frame: base_link
+    min_range_m: 0.1                       # = rangefinder_spec.yaml
+    max_range_m: 40.0
+    out_of_range: inf                      # inf = +inf too far / -inf too near (REP-117); drop = publish nothing
+    reported_sigma_m: 0.03                 # what the variance field claims (kept > 0 even for a perfect sensor)
+  errors:
+    white_noise_m: 0.02                    # Gaussian 1 sigma = the Gazebo lidar's own noise (rangefinder_spec.yaml); placeholder until hardware
+    outlier_rate: 0.002                    # probability per sample of a spurious return, uniform in [min, max] (assumption)
+    bias_m: 0.0
+    latency_s: 0.01                        # (assumption)
+    latency_jitter_s: 0.0
+    dropouts_s: []
+
+imu:                                       # extra IMU errors added by imu_relay ON TOP of the Gazebo sensor's own white noise
+  spec:                                    #   (gyro sigma 0.00087 rad/s, accel sigma 0.0064-0.0069 m/s^2 per 250 Hz sample, set in the x500 SDF)
+    in_topic: /sim/ground_truth/imu_raw    # Gazebo IMU (contains world orientation = truth)
+    out_topic: /sim/sensors/imu            # orientation stripped, biases added
+    truth_bias_topic: /sim/ground_truth/imu_bias   # the injected biases, for evaluation tools only
+  errors:                                  # all [assumption]: no sourced figure; real MEMS parts vary widely (an InvenSense flyer lists
+    gyro:                                  #   accel bias repeatability up to +-20 mg for the IIM-42652/3 family)
+      bias_init_sigma_rad_s: 0.005         # turn-on bias, drawn once per run per axis (0.29 deg/s)
+      bias_rw_rad_s_per_sqrt_s: 0.0001     # in-run drift, 1 sigma per sqrt(s)  -> 1e-3 rad/s after 100 s
+    accel:
+      bias_init_sigma_m_s2: 0.05           # turn-on bias per axis (5 mg)
+      bias_rw_m_s2_per_sqrt_s: 0.002       # -> 0.02 m/s^2 after 100 s

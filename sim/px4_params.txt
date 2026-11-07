@@ -1,0 +1,7 @@
+# PX4 parameters applied at every simulator start by feeding them to the PX4 shell (pxh>) -- the PX4 source tree is NOT edited.
+# Purpose (user decision 2026-11-07): make PX4's own EKF2 baseline closer to the Mars sensor suite: no barometer, height from the lidar.
+# NOTE: GNSS and magnetometer fusion are still ON (the baseline is NOT fully Mars-valid yet, see docs/sensors.md "Open question").
+# Parameter definitions: PX4-Autopilot/src/modules/ekf2/params_barometer.yaml, params_range_finder.yaml, module.yaml (EKF2_HGT_REF).
+param set EKF2_BARO_CTRL 0
+param set EKF2_RNG_CTRL 2
+param set EKF2_HGT_REF 2

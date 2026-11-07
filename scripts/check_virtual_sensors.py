@@ -12,8 +12,10 @@ from nav_msgs.msg import Odometry
 from rclpy.node import Node
 from rclpy.parameter import Parameter
 from rclpy.qos import QoSProfile, ReliabilityPolicy
-from sensor_msgs.msg import Image, Range
+from sensor_msgs.msg import Image, Imu, Range
 from tf2_ros import Buffer, TransformListener
+
+from ares_msgs.msg import ImuBias
 
 
 
@@ -25,7 +27,7 @@ class Eval(Node):
     def __init__(self):
         super().__init__('ares_eval_check', parameter_overrides=[Parameter('use_sim_time', value=True)])
         q = QoSProfile(depth=200, reliability=ReliabilityPolicy.BEST_EFFORT)
-        self.d = {k: [] for k in ('truth', 'vio', 'vio_p', 'rng', 'rng_p', 'depth')}
+        self.d = {k: [] for k in ('truth', 'vio', 'vio_p', 'rng', 'rng_p', 'lid', 'lid_p', 'gzlid', 'imu', 'imu_raw', 'imu_bias', 'depth')}
         self.arr = {k: [] for k in self.d}      # arrival sim time
         self.sub(Odometry, '/sim/ground_truth/odom', 'truth', lambda m: (st(m.header), m.pose.pose.position.x, m.pose.pose.position.y, m.pose.pose.position.z,
                                                                        m.pose.pose.orientation.x, m.pose.pose.orientation.y, m.pose.pose.orientation.z, m.pose.pose.orientation.w), q)
@@ -33,6 +35,14 @@ class Eval(Node):
             self.sub(Odometry, t, k, lambda m: (st(m.header), m.pose.pose.position.x, m.pose.pose.position.y, m.pose.pose.position.z), q)
         for k, t in (('rng', '/virtual/range'), ('rng_p', '/virtual_perfect/range')):
             self.sub(Range, t, k, lambda m: (st(m.header), m.range), q)
+        for k, t in (('lid', '/virtual/lidar'), ('lid_p', '/virtual_perfect/lidar'), ('gzlid', '/sim/sensors/range_down')):
+            self.sub(Range, t, k, lambda m: (st(m.header), m.range), q)
+        imu6 = lambda m: (st(m.header), m.angular_velocity.x, m.angular_velocity.y, m.angular_velocity.z,
+                          m.linear_acceleration.x, m.linear_acceleration.y, m.linear_acceleration.z)
+        self.sub(Imu, '/sim/sensors/imu', 'imu', imu6, q)
+        self.sub(Imu, '/sim/ground_truth/imu_raw', 'imu_raw', imu6, q)
+        self.sub(ImuBias, '/sim/ground_truth/imu_bias', 'imu_bias', lambda m: (st(m.header), m.gyro_bias.x, m.gyro_bias.y, m.gyro_bias.z,
+                                                                               m.accel_bias.x, m.accel_bias.y, m.accel_bias.z), q)
         self.sub(Image, '/camera/camera/depth/image_rect_raw', 'depth', self.depth_centre, q)
 
     def sub(self, typ, topic, key, fn, q):
@@ -67,7 +77,7 @@ def main():
     print()
     tr = buf.lookup_transform('base_link', 'camera_link', rclpy.time.Time()).transform
     # latency: arrival minus stamp
-    for k in ('vio', 'rng', 'vio_p', 'rng_p'):
+    for k in ('vio', 'rng', 'lid', 'vio_p', 'rng_p', 'lid_p'):
         if len(A[k]):
             lat = np.array(n.arr[k]) - A[k][:, 0]
             print(f'  latency {k:6s}: mean {lat.mean() * 1e3:6.1f} ms  (min {lat.min() * 1e3:.1f}, max {lat.max() * 1e3:.1f})')
@@ -112,6 +122,29 @@ def main():
         d = A['rng'][ok, 1] - r[ok]
         big = np.abs(d) > 0.5
         print(f'  default range: noise std (excluding {big.sum()} outliers of {ok.sum()}) {d[~big].std() * 100:.2f} cm; outlier fraction {big.mean():.3f}')
+    # lidar: perfect virtual vs the Gazebo lidar (same geometry, Gazebo adds sigma 0.02 noise), default vs perfect
+    if len(A['lid_p']) and len(A['gzlid']):
+        tq = A['gzlid'][:, 0]
+        r = interp(A['lid_p'][:, 0], A['lid_p'][:, 1], tq)
+        ok = np.isfinite(r) & np.isfinite(A['gzlid'][:, 1]) & (tq > A['lid_p'][0, 0]) & (tq < A['lid_p'][-1, 0])
+        dd = A['gzlid'][ok, 1] - r[ok]
+        print(f'  PERFECT lidar vs Gazebo lidar: n={ok.sum()}, mean diff {dd.mean() * 100:.2f} cm, std {dd.std() * 100:.2f} cm (Gazebo noise 2 cm), '
+              f'max |diff| {np.abs(dd).max() * 100:.1f} cm; range {np.nanmin(A["lid_p"][:, 1]):.2f}..{np.nanmax(A["lid_p"][np.isfinite(A["lid_p"][:, 1]), 1]):.2f} m')
+    if len(A['lid']) and len(A['lid_p']):
+        tq = A['lid'][:, 0]
+        r = interp(A['lid_p'][:, 0], A['lid_p'][:, 1], tq)
+        ok = np.isfinite(r) & np.isfinite(A['lid'][:, 1])
+        d = A['lid'][ok, 1] - r[ok]
+        big = np.abs(d) > 0.2
+        print(f'  default lidar: noise std (excluding {big.sum()} outliers of {ok.sum()}) {d[~big].std() * 100:.2f} cm (configured 2 cm)')
+    # imu: relay output minus raw Gazebo input must equal the published bias exactly
+    if len(A['imu']) and len(A['imu_raw']) and len(A['imu_bias']):
+        t_in = A['imu'][:, 0]
+        raw = np.stack([interp(A['imu_raw'][:, 0], A['imu_raw'][:, i], t_in) for i in range(1, 7)], 1)
+        bias = np.stack([interp(A['imu_bias'][:, 0], A['imu_bias'][:, i], t_in) for i in range(1, 7)], 1)
+        ok = (t_in > max(A['imu_raw'][0, 0], A['imu_bias'][0, 0])) & (t_in < min(A['imu_raw'][-1, 0], A['imu_bias'][-1, 0]))
+        res = A['imu'][ok, 1:7] - raw[ok] - bias[ok]
+        print(f'  imu relay: |out - raw - bias| max {np.abs(res).max():.2e}; bias start {A["imu_bias"][0, 1:].round(4)} -> end {A["imu_bias"][-1, 1:].round(4)}')
     rclpy.shutdown()
 
 

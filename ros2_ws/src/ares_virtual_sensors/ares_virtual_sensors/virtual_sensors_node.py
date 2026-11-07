@@ -3,6 +3,8 @@
 
   /virtual/vio/odom  nav_msgs/Odometry   camera pose (lever arm from TF), white noise + random-walk drift (position, yaw), latency, dropouts
   /virtual/range     sensor_msgs/Range   depth-camera range to the ground along the optical axis (heightmap terrain, tilt included)
+  /virtual/lidar     sensor_msgs/Range   single-point lidar range straight down to the ground (same terrain model)
+No barometer: Mars has no usable air pressure.
 
 This node and the evaluation tools are the ONLY readers of ground truth (scripts/check_truth_use.sh).
 Timing rules: each sensor samples the truth on its own regular time grid (interpolated between 250 Hz truth samples, so stamps are
@@ -78,19 +80,20 @@ class VirtualSensors(Node):
         cfg = yaml.safe_load(open(os.path.expanduser(self.get_parameter('config_file').value)))
         self.perfect = bool(self.get_parameter('perfect').value)
         if self.perfect:
-            for s in ('vio', 'range'):
+            for s in ('vio', 'range', 'lidar'):
                 cfg[s]['errors'] = models.zero_errors(cfg[s]['errors'])
         self.cfg = cfg
         rng = np.random.default_rng(int(cfg.get('seed', 1)))
         self.vio = Sensor(self, cfg['vio']['spec'], cfg['vio']['errors'], rng)
         self.rng_s = Sensor(self, cfg['range']['spec'], cfg['range']['errors'], rng)
+        self.lid = Sensor(self, cfg['lidar']['spec'], cfg['lidar']['errors'], rng)
         self.rng = rng
 
         ve = cfg['vio']['errors']['random_walk']
         self.vio_drift = models.RandomWalk([ve['pos_xy_m'], ve['pos_xy_m'], ve['pos_z_m'], ve['yaw_rad']], rng)
 
         # ground model for the range sensor
-        g = cfg['range']['spec']['ground']
+        g = cfg['ground']
         if g['mode'] == 'heightmap':
             sys.path.insert(0, os.path.expanduser(g['sim_tools_dir']))
             import make_mars_terrain as mt      # same heightmap Gazebo loads (sim/tools/make_mars_terrain.py)
@@ -104,10 +107,11 @@ class VirtualSensors(Node):
         # lever arm base_link -> camera_link from TF (published by ares_camera camera_tf)
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
-        self.lever = None                 # (translation 3-vector in base frame, quaternion xyzw)
+        self.levers = {}                  # frame name -> (translation 3-vector in base frame, quaternion xyzw)
 
         self.pub_vio = self.create_publisher(Odometry, cfg['vio']['spec']['topic'], 10)
         self.pub_range = self.create_publisher(Range, cfg['range']['spec']['topic'], 10)
+        self.pub_lidar = self.create_publisher(Range, cfg['lidar']['spec']['topic'], 10)
         self.prev = None                  # previous truth sample (t, p, q)
         self.t0 = None
         self.warned_tf = False
@@ -123,20 +127,21 @@ class VirtualSensors(Node):
         o = m.pose.pose.orientation
         q = np.array([o.x, o.y, o.z, o.w])
         cur = (t, p, q)
-        if self.lever is None:
+        if len(self.levers) < 2:
             self._try_lever()
-            if self.lever is None:
+            if len(self.levers) < 2:
                 return
         if self.prev is None:
             self.prev = cur
             self.t0 = t
-            for s in (self.vio, self.rng_s):
+            for s in (self.vio, self.rng_s, self.lid):
                 s.next_t = t
             return
         if t <= self.prev[0]:
             return
         s0 = self.prev
-        for name, sensor, fn in (('vio', self.vio, self._sample_vio), ('range', self.rng_s, self._sample_range)):
+        for name, sensor, fn in (('vio', self.vio, self._sample_vio), ('range', self.rng_s, self._sample_range),
+                                 ('lidar', self.lid, self._sample_lidar)):
             while sensor.next_t <= t:
                 f = (sensor.next_t - s0[0]) / (t - s0[0])
                 ts = sensor.next_t
@@ -149,25 +154,31 @@ class VirtualSensors(Node):
                 sensor.next_t = self.t0 + sensor.k * sensor.period
         self.prev = cur
         now = self.get_clock().now().nanoseconds * 1e-9
-        for sensor in (self.vio, self.rng_s):
+        for sensor in (self.vio, self.rng_s, self.lid):
             sensor.flush(now)
 
     def _try_lever(self):
-        try:
-            tf = self.tf_buffer.lookup_transform(self.cfg['vio']['spec']['base_frame'], self.cfg['vio']['spec']['camera_frame'],
-                                                 rclpy.time.Time())
-        except Exception as exc:     # noqa: BLE001  (tf2 raises several exception types)
-            if not self.warned_tf:
-                self.get_logger().warn(f'waiting for TF base_link -> camera_link (start ares_camera camera_tf): {exc}')
-                self.warned_tf = True
-            return
-        tr, ro = tf.transform.translation, tf.transform.rotation
-        self.lever = (np.array([tr.x, tr.y, tr.z]), np.array([ro.x, ro.y, ro.z, ro.w]))
-        self.get_logger().info(f'lever arm from TF: t={self.lever[0]}, q={self.lever[1]}')
+        base = self.cfg['vio']['spec']['base_frame']
+        for frame in (self.cfg['vio']['spec']['camera_frame'], self.cfg['lidar']['spec']['sensor_frame']):
+            if frame in self.levers:
+                continue
+            try:
+                tf = self.tf_buffer.lookup_transform(base, frame, rclpy.time.Time())
+            except Exception as exc:     # noqa: BLE001  (tf2 raises several exception types)
+                if not self.warned_tf:
+                    self.get_logger().warn(f'waiting for TF {base} -> {frame} (camera_tf / sim_bridges.launch.py): {exc}')
+                    self.warned_tf = True
+                continue
+            tr, ro = tf.transform.translation, tf.transform.rotation
+            self.levers[frame] = (np.array([tr.x, tr.y, tr.z]), np.array([ro.x, ro.y, ro.z, ro.w]))
+            self.get_logger().info(f'lever arm {base} -> {frame} from TF: t={self.levers[frame][0]}, q={self.levers[frame][1]}')
+
+    def _sensor_pose(self, frame, p, q):
+        t_bc, q_bc = self.levers[frame]
+        return p + geo.q_to_matrix(q) @ t_bc, geo.qmul(q, q_bc)
 
     def _camera_pose(self, p, q):
-        t_bc, q_bc = self.lever
-        return p + geo.q_to_matrix(q) @ t_bc, geo.qmul(q, q_bc)
+        return self._sensor_pose(self.cfg['vio']['spec']['camera_frame'], p, q)
 
     def _in_dropout(self, sensor, ts):
         return models.in_windows(ts - self.t0, sensor.dropouts)
@@ -234,6 +245,38 @@ class VirtualSensors(Node):
         m.variance = float(models.stereo_depth_sigma(zr, max(err['disparity_sigma_px'], 0.08), spec['stereo']['baseline_m'],
                                                      spec['stereo']['focal_px']) ** 2)
         s.emit(self.pub_range, m, ts)
+
+    def _sample_lidar(self, s, ts, p, q, dt):
+        spec, err = self.cfg['lidar']['spec'], self.cfg['lidar']['errors']
+        if self._in_dropout(s, ts):
+            s.dropped += 1
+            return
+        pc, qc = self._sensor_pose(spec['sensor_frame'], p, q)
+        beam = geo.q_to_matrix(qc) @ np.array([1.0, 0.0, 0.0])        # beam = sensor frame +x (pointing straight down when level)
+        lo, hi = float(spec['min_range_m']), float(spec['max_range_m'])
+        true_r = models.ray_ground_range(pc, beam, self.ground, hi + 1.0, step=0.1)
+        if true_r is None:
+            r = float('inf')
+        else:
+            r = true_r + err['bias_m'] + self.rng.standard_normal() * err['white_noise_m']
+            if err['outlier_rate'] > 0.0 and self.rng.random() < err['outlier_rate']:
+                r = float(self.rng.uniform(lo, hi))
+        if r > hi:
+            r = float('inf')
+        elif r < lo:
+            r = float('-inf')
+        if not math.isfinite(r) and spec['out_of_range'] == 'drop':
+            s.dropped += 1
+            return
+        m = Range()
+        m.header.stamp = to_msg_time(ts)
+        m.header.frame_id = spec['frame_id']
+        m.radiation_type = Range.INFRARED
+        m.field_of_view = 0.0
+        m.min_range, m.max_range = lo, hi
+        m.range = float(r)
+        m.variance = float(spec['reported_sigma_m'] ** 2)
+        s.emit(self.pub_lidar, m, ts)
 
 
 def main(args=None):

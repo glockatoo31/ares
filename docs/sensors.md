@@ -92,8 +92,33 @@ The Intel datasheet itself was unreachable (DNS failure), so Intel figures come 
 - **Range noise** 14 cm std over the flight (range-dependent), outlier fraction 1.1-1.2 % (configured 1 %).
 - `scripts/check_truth_use.sh`: PASS with both virtual-sensor nodes running (only `ares_virtual_sensors*` read the truth).
 
+## 8. Virtual single-point lidar: `/virtual/lidar` (sensor_msgs/Range, 50 Hz)
+Added 2026-11-07 (user decision). The real lidar of section 6 keeps feeding PX4 straight from Gazebo; `/virtual/lidar` is the same measurement built from ground truth so that **every error term is a YAML knob** (block `lidar:` in `virtual_sensors.yaml`). It uses the same terrain model as the depth range (`ground:` at the top of the yaml, `z_offset_m -0.24`) and the beam direction from TF `base_link -> rangefinder_link`; 0.1 to 40 m, `+-inf` outside (REP-117).
+| Term | Default | Source |
+|---|---|---|
+| white noise | 2 cm | = the Gazebo lidar's noise (`rangefinder_spec.yaml`), placeholder until hardware is chosen |
+| outliers | 0.2 % of samples, uniform in [0.1, 40] m | [assumption] |
+| bias | 0 | |
+| latency | 10 ms | [assumption] |
+| dropouts | none | |
+Verified in the vertical-steps flight: the perfect virtual lidar equals Gazebo's lidar to 0.01 cm mean with 2.01 cm std (= Gazebo's own 2 cm noise, so the geometry matches), range 0.35 to 6.07 m; the default lidar's noise measured 2.03 cm.
+
+## 9. IMU bias stage (in `imu_relay`)
+The simulator's IMU has only white noise. `imu_relay` now adds, per axis, a **turn-on bias** (drawn once per run from a Gaussian, fixed by `seed`) plus a **bias random walk**, for the gyro and the accelerometer (block `imu:` in `virtual_sensors.yaml`). The Gazebo white noise stays (it is the sensor model itself; `perfect:=true` does not remove it, so a "perfect" IMU still has 0.00087 rad/s and ~0.0065 m/s^2 noise per sample).
+| Term | Default | Source |
+|---|---|---|
+| gyro turn-on bias | sigma 0.005 rad/s (0.29 deg/s) per axis | [assumption] |
+| gyro bias random walk | 1e-4 rad/s per sqrt(s) | [assumption] |
+| accel turn-on bias | sigma 0.05 m/s^2 (5 mg) per axis | [assumption]; an InvenSense flyer lists accel bias repeatability up to +-20 mg for the IIM-42652/3 family (the IIM-42653 datasheet DS-000529 was not readable here) |
+| accel bias random walk | 0.002 m/s^2 per sqrt(s) | [assumption] |
+**Truth for evaluation**: the injected biases are published on `/sim/ground_truth/imu_bias` (`ares_msgs/ImuBias`, FLU body axes), so the evaluation tool can score your bias estimate. Verified: `|relay output - Gazebo input - published bias|` max 8.9e-16; the bias drifted by up to ~0.04 m/s^2 over 55 s. Start the relay with `ros2 launch ares_virtual_sensors sim_bridges.launch.py [perfect:=true]`.
+
+## 10. PX4 parameters for the baseline (`sim/px4_params.txt`)
+Approved 2026-11-07: make PX4's EKF2 baseline not depend on a barometer. The run script types `param set` lines from `sim/px4_params.txt` into PX4's shell after boot (PX4 source tree untouched; override the file with `PX4_PARAMS_FILE=`): `EKF2_BARO_CTRL 0` (was 1), `EKF2_RNG_CTRL 2` (was 1, always fuse range; required because with range as height reference a conditional mode would leave PX4 without height at speed), `EKF2_HGT_REF 2` (was 1 = GNSS, not baro; 2 = range). Verified in the ulog of a flight: baro height fused 0 %, range height fused 99 %, the three parameter changes recorded at t = 0.
+**Still NOT Mars-valid**: in the same flight GNSS position, velocity **and height** were fused (`cs_gps_hgt` 95 %, `EKF2_GPS_CTRL 7`) and the magnetometer heading was used (`cs_mag` 94 %, `EKF2_MAG_TYPE 0`). Mars has no GNSS and no global magnetic field. A fully Mars-valid baseline would disable both (`EKF2_GPS_CTRL 0`, `EKF2_MAG_TYPE 5`) and feed the VIO to PX4 as external vision (`EKF2_EV_CTRL`, via `ares_bridge` publishing `/fmu/in/vehicle_visual_odometry`), which also makes the flights depend on the noisy, drifting, delayed VIO. Not done; needs your decision.
+
 ## Decisions taken (user, 2026-11-07)
 Full-rate IMU via the Gazebo sensor + orientation-stripping relay (no PX4 change), to be revisited when real hardware is selected. **No barometer** (Mars). Sensor suite: RealSense (VIO + depth range), gyro, accelerometer, single-point lidar.
 
-## Open question: PX4's baseline estimator
-PX4's EKF2 (`/state/odom`) still fuses the simulator's Gazebo barometer by default, so as a baseline it is not a Mars-valid estimator (it has height aiding your suite will not have). Making it Mars-valid means setting EKF2 parameters (for example `EKF2_BARO_CTRL=0`, `EKF2_HGT_REF=2` to use the lidar) which lives in PX4 configuration; not done, waiting for your OK.
+## PX4's baseline estimator
+Partly addressed: see section 10 (baro off, lidar height; GNSS and magnetometer still on).

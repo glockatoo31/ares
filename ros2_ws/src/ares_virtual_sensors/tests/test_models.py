@@ -78,3 +78,26 @@ def test_quaternion_helpers():
     assert g.yaw_of(mid) == pytest.approx(0.5)
     assert g.qmul(g.q_yaw(0.3), g.q_yaw(0.4)) == pytest.approx(g.q_yaw(0.7))
     assert g.q_from_rotvec([0, 0, 0.2]) == pytest.approx(g.q_yaw(0.2))
+
+
+def test_bias_process_turn_on_spread_and_random_walk():
+    rng = np.random.default_rng(3)
+    inits = np.array([m.BiasProcess(0.05, 0.0, rng).state for _ in range(500)])
+    assert inits.std() == pytest.approx(0.05, rel=0.1) and abs(inits.mean()) < 0.01
+    b = m.BiasProcess(0.0, 0.002, rng)
+    assert not b.state.any()
+    for _ in range(400):
+        b.step(0.25)                                   # 100 s
+    walks = []
+    for _ in range(300):
+        w = m.BiasProcess(0.0, 0.002, rng)
+        for _ in range(100):
+            w.step(1.0)
+        walks.append(w.state[0])
+    assert np.std(walks) == pytest.approx(0.002 * 10.0, rel=0.2)       # sigma_rw * sqrt(100 s)
+
+
+def test_bias_process_perfect_is_zero():
+    b = m.BiasProcess(0.0, 0.0, np.random.default_rng(0))
+    b.step(1.0)
+    assert not b.state.any()

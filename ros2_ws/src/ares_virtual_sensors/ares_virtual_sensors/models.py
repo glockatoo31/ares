@@ -68,3 +68,17 @@ def ray_ground_range(origin, direction, ground_z, max_dist, step=0.05):
             return 0.5 * (lo + hi)
         s_prev, s = s, s + step
     return None
+
+
+class BiasProcess:
+    """Sensor bias = constant turn-on offset (drawn once, N(0, init_sigma^2) per axis) + random walk (rw_sigma per sqrt(s))."""
+
+    def __init__(self, init_sigma, rw_sigma, rng, n=3):
+        self.rw = float(rw_sigma)
+        self.rng = rng
+        self.state = float(init_sigma) * rng.standard_normal(n) if init_sigma else np.zeros(n)
+
+    def step(self, dt):
+        if self.rw != 0.0 and dt > 0.0:
+            self.state = self.state + self.rw * math.sqrt(dt) * self.rng.standard_normal(self.state.shape)
+        return self.state

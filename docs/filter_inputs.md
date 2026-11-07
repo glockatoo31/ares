@@ -7,8 +7,8 @@ Sensor suite (decision 2026-11-07, **no barometer: Mars has no usable air pressu
 
 | Role | Topic | Type | Rate | Frame / meaning | Notes |
 |---|---|---|---|---|---|
-| Prediction input | `/sim/sensors/imu` | sensor_msgs/Imu | 250 Hz | FLU body; gyro rad/s, accel m/s^2 (specific force, **+9.8 on z at rest**) | white noise only, **no bias or random walk in the simulator** (accel sigma 0.0067, gyro 0.00087 per sample). Orientation is not provided (`orientation_covariance[0] = -1`) |
-| Height above ground | `/sim/sensors/range_down` | sensor_msgs/Range | 50 Hz | single-point lidar pointing straight down, frame `rangefinder_link`, 0.1-40 m | **the real downward lidar, straight from Gazebo** (sigma 0.02 m, no outliers/drift/latency yet). TF `base_link -> rangefinder_link` |
+| Prediction input | `/sim/sensors/imu` | sensor_msgs/Imu | 250 Hz | FLU body; gyro rad/s, accel m/s^2 (specific force, **+9.8 on z at rest**) | Gazebo white noise (accel sigma 0.0067, gyro 0.00087 per sample) **plus injected bias**: turn-on offset and random walk, in the yaml (`imu:`). Orientation is not provided (`orientation_covariance[0] = -1`). The true biases are on `/sim/ground_truth/imu_bias` (evaluation only) |
+| Height above ground (lidar) | `/virtual/lidar` | sensor_msgs/Range | 50 Hz | single-point lidar pointing straight down, frame `rangefinder_link`, 0.1-40 m (`+-inf` outside) | virtual copy with error knobs (noise 2 cm, 0.2 % outliers, 10 ms latency). The Gazebo original is `/sim/sensors/range_down` (what PX4 fuses). TF `base_link -> rangefinder_link` |
 | Height-above-ground update (RealSense depth) | `/virtual/range` | sensor_msgs/Range | 30 Hz | slant range **along the camera axis (tilted 45 deg down)** to the ground, frame `camera_depth_frame` | noise grows with range^2, 1 % outliers, `+inf` beyond 10 m, `-inf` below 0.28 m. Needs attitude to turn into height |
 | Position / attitude update | `/virtual/vio/odom` | nav_msgs/Odometry | 30 Hz | pose of `camera_link` in `vio_odom` (= odom orientation, ENU) | **50 ms late** (stamp = measurement time), drifts, drops out. Lever arm: TF `base_link -> camera_link` |
 | Geometry | TF `/tf_static` | | | `base_link -> camera_link` (0.34, 0, 0.045), pitched 45 deg down | from `sim/camera_spec.yaml` |
@@ -19,8 +19,8 @@ Start order (sim running first): `ros2 launch ares_virtual_sensors sim_bridges.l
 ## Reference, for judging the filter (not for the filter itself)
 | Role | Topic | Notes |
 |---|---|---|
-| Truth | `/sim/ground_truth/odom` | 250 Hz, exact, ENU/FLU. **Evaluation tools and sensor emulators only** (`scripts/check_truth_use.sh`) |
-| Baseline estimator | `/state/odom` | PX4's EKF2 output, ENU/FLU, with covariance; stamped on receipt in sim time. **Caveat: EKF2 still uses the simulator's barometer**, so it is not a Mars-valid baseline until its parameters are changed (open question in `docs/sensors.md`) |
+| Truth | `/sim/ground_truth/odom`, `/sim/ground_truth/imu_bias` | pose 250 Hz exact ENU/FLU; the injected IMU biases. **Evaluation tools and sensor emulators only** (`scripts/check_truth_use.sh`) |
+| Baseline estimator | `/state/odom` | PX4's EKF2 output, ENU/FLU, with covariance; stamped on receipt in sim time. EKF2 now ignores the barometer and takes height from the lidar (`sim/px4_params.txt`), **but still fuses GNSS and the magnetometer**, which Mars does not have, so it is only a partly Mars-valid baseline (`docs/sensors.md` section 10) |
 | PX4's own IMU | `/fmu/out/sensor_combined` | **decimated, do not integrate it** (use `/sim/sensors/imu`) |
 | PX4 internals | `/fmu/out/vehicle_odometry`, `vehicle_attitude`, `estimator_status_flags`, ulog | PX4 stamps are wall-clock epoch, not sim time |
 

@@ -159,7 +159,10 @@ fi
 # ---------- 3. Gazebo (Mars world) + PX4 SITL with ares_x500 ----------
 echo ">>> [3/7] Starting Mars world + PX4 SITL + ares_x500 (takes ~45-60 s)..."
 # stdin is kept open (tail) so the pxh> console does not exit; nothing is typed into it. No GUI here: it starts last (step 6).
-start_group "$LOGS/camera_demo_sim.log" bash -c "tail -f /dev/null | HEADLESS=1 MODEL=ares_x500 '$ARES/sim/launch_sim.sh'"
+# PX4's shell reads stdin: the parameters in sim/px4_params.txt (override with PX4_PARAMS_FILE=...) are typed into it once PX4 has booted,
+# then the pipe stays open (tail) so the pxh> console does not exit. The PX4 source tree is not touched.
+PX4_PARAMS_FILE="${PX4_PARAMS_FILE:-$ARES/sim/px4_params.txt}"
+start_group "$LOGS/camera_demo_sim.log" bash -c "{ cat '$PX4_PARAMS_FILE'; exec tail -f /dev/null; } | HEADLESS=1 MODEL=ares_x500 '$ARES/sim/launch_sim.sh'"
 wait_for 180 "PX4 'Ready for takeoff' (needs Gazebo + QGC; see $LOGS/camera_demo_sim.log)" \
   grep -q 'Ready for takeoff' "$LOGS/camera_demo_sim.log" || { echo "Last sim log lines:"; tail -n 8 "$LOGS/camera_demo_sim.log" | cut -c1-140; exit 1; }
 echo "    PX4 is ready."
