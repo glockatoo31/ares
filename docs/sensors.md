@@ -61,5 +61,45 @@ So PX4 messages cannot be compared with Gazebo-stamped ones by their header/`tim
 - **PX4 receives it as a distance sensor**: PX4's gz bridge subscribes to `/world/<w>/model/<m>/link/lidar_sensor_link/sensor/lidar/scan` and publishes uORB `distance_sensor`. From the ulog of a 5 m hover: 2505 samples at **49.8 Hz**, min 0.1, max 40, `orientation = 25` (= `ROTATION_DOWNWARD_FACING`, the only orientation EKF2 accepts as a height sensor, `EKF2.cpp` line ~2558), `variance 0` (PX4 does not use it; EKF2 uses `EKF2_RNG_NOISE`). **EKF2 already fused it**: `estimator_aid_src_rng_hgt` is fused 99 % of the time in default conditional mode (`EKF2_RNG_CTRL`). No PX4 parameters were changed.
 - Not exported over DDS by PX4 (it is an input to the estimator); the ROS copy comes from Gazebo, the PX4 copy from the same Gazebo message.
 
+## 7. Virtual sensors (Task 5-D): `/virtual/vio/odom`, `/virtual/range`, `/virtual/baro`
+Node `ares_virtual_sensors` (package `ares_virtual_sensors`), built from ground truth. **All error models are in one file:
+`ros2_ws/src/ares_virtual_sensors/config/virtual_sensors.yaml`.** Each sensor has `spec:` (what it is) and `errors:` (every error term).
+- Perfect sensors: `ros2 launch ares_virtual_sensors virtual_sensors.launch.py perfect:=true` zeroes **every** number in every `errors:` block and empties the dropout lists. Or set any single term to 0 in the yaml. `spec` values (rates, limits, frames, reported sigmas) are never zeroed.
+- Needs the sim, `sim_bridges.launch.py` (truth + /clock), and the static camera TF (`camera_tf:=true` starts it unless `ares_camera/camera.launch.py` already runs).
+- **Timing rules**: every sensor samples the truth on its own regular grid (truth is interpolated between its 250 Hz samples, so stamps are exactly k/rate). The **header stamp is the time of measurement**; latency is simulated by holding the message and publishing it later (queue flushed on each 4 ms truth message, so delivery has up to ~4-16 ms of extra granularity). Noise uses a fixed `seed`.
+
+| Topic | Type | Rate | Content / frame |
+|---|---|---|---|
+| `/virtual/vio/odom` | nav_msgs/Odometry | 30 Hz | pose of `camera_link` in frame `vio_odom` (ENU, defined equal to the odom frame; `frame_offset` shifts/rotates it). Lever arm and the 45 degree tilt come from TF `base_link -> camera_link`. Twist not provided (covariance -1). Covariance = `reported_sigma`, independent of the true errors so you can test a mis-tuned filter |
+| `/virtual/range` | sensor_msgs/Range | 30 Hz | depth-camera range along the optical axis (camera_link +x) to the ground, frame `camera_depth_frame`, 0.28 to 10 m. Out of range: `+inf` (too far) / `-inf` (too near) per REP-117, or nothing with `out_of_range: drop` |
+| `/virtual/baro` | ares_msgs/BaroAltitude | 50 Hz | altitude above the start point, Up positive (not pressure) |
+
+### Error models and where each default comes from
+Sources marked **[assumption]** are my engineering choices with no hard citation; replace them when real hardware is chosen.
+| Term | Default | Source / reasoning |
+|---|---|---|
+| VIO white noise | 5 mm position, 0.002 rad (0.11 deg) rotation, per axis | [assumption] small, below the drift scale |
+| VIO random walk | 0.02 m/sqrt(s) xy, 0.01 z, 0.002 rad/sqrt(s) yaw | [assumption]. Gives 0.2 m (xy) and 1.1 deg yaw after 100 s, i.e. about 0.2 % of the distance at 1 m/s. Context: Intel's T265 is quoted at "<1 % closed-loop drift" ([Intel support article 000032899](https://www.intel.com/content/www/us/en/support/articles/000032899/emerging-technologies/intel-realsense-technology.html), [GPS World](https://www.gpsworld.com/two-little-eyes-that-can-see-and-navigate/)). A software VIO on a D435i has no such published figure that I found |
+| VIO latency | 50 ms | [assumption] for a software VIO. T265 hardware is quoted "sub 6 ms" (marketing copy, same sources), so 50 ms is deliberately pessimistic |
+| VIO dropouts | 25-26 s and 70-71.5 s after the node starts | [assumption], illustrative |
+| Range noise | sigma = z^2 * 0.08 / (446.8 * 0.05) m, i.e. 1.4 cm at 2 m, 20 cm at 7.4 m | Intel's stereo RMS-error formula `RMS = distance^2 * subpixel_RMS / (focal_length_px * baseline)` from the [Intel BKM for tuning D4xx cameras](https://forums.intel.com/cipcp26785/attachments/cipcp26785/feeditem_no_topic/6364/1/BKMs_Tuning_RealSense_D4xx_Cam.pdf) (found through search; the formula text was garbled in the result, so check the PDF); D435 baseline 50 mm (Intel BKM reference curve; [Framos listing](https://www.framos.com/it/depth-camera-d435i-bulk-22610)); 0.08 px is the subpixel value in Intel's reference curves (the BKM says <0.1 px for a well-calibrated camera); focal 446.8 px from our 87 deg x 848 px depth stream. Check: 0.7 % at 2 m, inside the "<2 % at 2 m" spec ([Intel D435i store page](https://store.intelrealsense.com/buy-intel-realsense-depth-camera-d435i.html), [Intel support](https://support.realsenseai.com/hc/en-us/articles/360059129453-Depth-accuracy-for-Intel-RealSense-D400-Series-Cameras)) |
+| Range min / max | 0.28 m / 10 m | min = D435 "~28 cm" (Intel store page), matches `camera_spec.yaml` near clip; max = our camera far clip. Intel guarantees accuracy only within 2 m and 80 % of the FOV, so beyond that the formula is an extrapolation |
+| Range outliers | 1 % of samples, uniform in [min, max] | [assumption] (holes, flying pixels, wrong stereo matches) |
+| Range latency | 33 ms | [assumption] one frame |
+| Range bias | 0 | |
+| Baro white noise | 0.25 m | equals the simulator's own sensor, sigma 3 Pa = 0.25 m near sea level (`x500_base` SDF, "modeled after BMP390"). The [BMP390 product page](https://www.bosch-sensortec.com/products/environmental-sensors/pressure-sensors/bmp390/) lists RMS noise 0.02 Pa (lowest bandwidth, highest resolution), so the sim's 3 Pa is conservative |
+| Baro random walk | 0.01 m/sqrt(s) | [assumption]: 0.24 m after 600 s. Same order as the BMP390 relative accuracy "+-0.03 hPa (+-25 cm)", temperature offset coefficient "+-0.6 Pa/K" (about 5 cm/K) and long-term stability "+-0.16 hPa" per 12 months. Real drift is dominated by weather pressure changes, which are not in any sensor spec |
+BMP390 numbers are from the product page; the datasheet PDF could not be read as text. The Intel datasheet itself was unreachable (DNS failure), so Intel figures come from search results quoting Intel pages.
+
+### What was verified (flight: square, 5 m height, 8 m sides, default and perfect nodes side by side; `scripts/check_virtual_sensors.py`)
+- **Perfect range vs Gazebo's real depth image (centre pixel)**: mean difference -0.6 cm, std 0.4 cm, max 2.2 cm over 962 samples (range 0.38 to 8.5 m). This validates the ray geometry, the tilt, the lever arm and the terrain model together.
+- **Ground offset found**: the first two flights showed a constant +32.6 cm bias. Cause: Gazebo's ground at the pad is **0.24 m below the heightmap model** (the drone rests with base_link at z = -0.013 and the lidar measures 0.178 m from 0.05 m below base_link, so the ground is at about -0.241). `ground.z_offset_m: -0.24` in the yaml fixes it. Only verified over the flat pad region; over bumpy terrain the offset may differ (to be rechecked in the 50 m flight).
+- **Latency**: VIO arrives 52 ms after its stamp (configured 50 ms), range 38 ms (33), baro 2 ms (0); the extra few ms is the 4 ms truth-message granularity. A perfect VIO is delivered with 5.6 ms mean (0 to 16 ms) delay for the same reason.
+- **Dropout**: VIO gap of 1.03 s starting 22.9-25.0 s after truth began, as scheduled.
+- **VIO error**: after about 85 s the default-minus-perfect position error was 0.20-0.22 m (expected sqrt(85)*0.02 = 0.18 m horizontally); white-noise estimate 5.6-8.3 mm per axis against 5 mm configured (the estimate also contains drift, so it reads high). Perfect VIO equals the truth camera pose to 0.07 mm mean; one run showed a 55 mm maximum that I attribute to the comparison clamping at the end of the recording window (not re-verified; the tool now masks those samples).
+- **Range noise** 14 cm std over the flight (range-dependent), outlier fraction 1.1-1.2 % (configured 1 %).
+- **Baro**: default-minus-perfect std 0.244 m (configured 0.25); perfect equals truth height changes to 27 mm max in the same flight (also an edge effect of the comparison, not re-verified).
+- `scripts/check_truth_use.sh`: PASS with both virtual-sensor nodes running (only `ares_virtual_sensors*` read the truth).
+
 ## Decisions taken (user, 2026-11-07)
 Full-rate IMU via the Gazebo sensor + orientation-stripping relay (no PX4 change); barometer stays the bridged Gazebo sensor. Both to be revisited when real hardware is selected.
