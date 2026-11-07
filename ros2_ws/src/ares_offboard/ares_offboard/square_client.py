@@ -107,6 +107,8 @@ class SquareClient(Node):
     def _tick(self):
         if self.done or self._start is None:
             return
+        if self.get_clock().now().nanoseconds == 0:
+            return          # use_sim_time and no /clock message yet: starting the profile clock now would make it jump (found 2026-11-07)
         now = time.monotonic()                                       # wall time: only for the 'bridge never became ACTIVE' timeout
         tnow = self.get_clock().now().nanoseconds * 1e-9              # ROS time = SIM time when use_sim_time:=true: the profile runs on this
         e0, n0, u0 = self._start

@@ -104,6 +104,9 @@ veh = f'''<?xml version="1.0" encoding="UTF-8"?>
       <odom_frame>odom</odom_frame>
       <robot_base_frame>base_link</robot_base_frame>
       <odom_topic>{TRUTH_GZ_TOPIC}</odom_topic>
+      <!-- IMPORTANT: the plugin's DEFAULT covariance topic is /model/<name>/odometry_with_covariance, which PX4's gz_bridge subscribes to and
+           feeds to EKF2 as vehicle_visual_odometry = ground truth leaking into the flight controller (found 2026-11-07). Rename it. -->
+      <odom_covariance_topic>/sim/ground_truth/odom_with_covariance_unused</odom_covariance_topic>
       <odom_publish_frequency>250</odom_publish_frequency>
     </plugin>
   </model>

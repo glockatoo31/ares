@@ -125,6 +125,10 @@ cleanup() {
     sleep 1
     for p in $(pgrep -f 'appimage_extracted.*/usr/bin/QGroundControl'); do kill -KILL "$p" 2>/dev/null; done
   fi
+  if [ -n "${RECORD_DIR:-}" ] && [ -f "$RECORD_DIR/.start" ]; then
+    U=$(find "$ARES/PX4-Autopilot/build/px4_sitl_default/rootfs/log" -name '*.ulg' -newer "$RECORD_DIR/.start" 2>/dev/null | sort | tail -1)
+    if [ -n "$U" ]; then cp "$U" "$RECORD_DIR/flight.ulg" && echo ">>> PX4 ulog saved: $U"; else echo ">>> WARNING: no new ulog found"; fi
+  fi
   rm -f /tmp/px4_lock-0 /tmp/px4-sock-0
   LEFT=$(pgrep -a -f '^(gz sim|/home/build/ares/PX4-Autopilot/build/px4_sitl_default/bin/px4|MicroXRCEAgent|rviz2|/opt/ros/jazzy/lib/ros_gz_bridge/parameter_bridge|/usr/bin/python3 .*/ares_camera/|python3 .*/rqt_view.py)' || true)   # anchored: must not match a shell whose command line merely mentions these names
   if [ -n "$LEFT" ]; then echo "WARNING: leftover processes:"; echo "$LEFT" | cut -c1-100; else echo ">>> Clean: nothing left running."; fi
@@ -166,24 +170,27 @@ echo ">>> [3/7] Starting Mars world + PX4 SITL + ares_x500 (takes ~45-60 s)..."
 BASELINE="${BASELINE:-mars}"
 PX4_PARAMS_FILE="${PX4_PARAMS_FILE:-$ARES/sim/px4_params_$BASELINE.txt}"
 start_group "$LOGS/camera_demo_sim.log" bash -c "{ cat '$PX4_PARAMS_FILE'; exec tail -f /dev/null; } | HEADLESS=1 MODEL=ares_x500 '$ARES/sim/launch_sim.sh'"
-wait_for 180 "PX4 'Ready for takeoff' (needs Gazebo + QGC; see $LOGS/camera_demo_sim.log)" \
-  grep -q 'Ready for takeoff' "$LOGS/camera_demo_sim.log" || { echo "Last sim log lines:"; tail -n 8 "$LOGS/camera_demo_sim.log" | cut -c1-140; exit 1; }
-echo "    PX4 is ready."
-wait_for 30 "/fmu topics in ROS 2 (agent connection)" \
-  bash -c 'ros2 topic list 2>/dev/null | grep -q "/fmu/out/vehicle_status_v1"' || exit 1
-echo "    ROS 2 sees PX4's /fmu topics."
+wait_for 200 "/fmu topics in ROS 2 (PX4 booted and the agent is connected; see $LOGS/camera_demo_sim.log)" \
+  bash -c 'ros2 topic list 2>/dev/null | grep -q "/fmu/out/vehicle_status_v1"' || { echo "Last sim log lines:"; tail -n 8 "$LOGS/camera_demo_sim.log" | cut -c1-140; exit 1; }
+echo "    ROS 2 sees PX4's /fmu topics. (PX4 is not 'ready for takeoff' until the VIO reaches it: waiting happens in step 6b2.)"
 
-# ---------- 4. camera: bridge + shim + static TF ----------
+# ---------- 4. camera: bridge + shim + static TF (CAMERA=0: only the static TF, no image/cloud bridging: lighter, used for datasets) ----------
+if [ "${CAMERA:-1}" = "1" ]; then
 echo ">>> [4/7] Starting camera bridge, realsense-compatibility shim and static TF..."
 start_group "$LOGS/camera_demo_camera.log" ros2 launch ares_camera camera.launch.py \
     "cloud_rate_hz:=${CLOUD_RATE:-10.0}" "cloud_decimation:=${CLOUD_DECIMATION:-2}"
 wait_for 40 "camera topics (/camera/camera/color/image_raw)" \
   bash -c 'ros2 topic list 2>/dev/null | grep -q "^/camera/camera/color/image_raw$" && ros2 topic list 2>/dev/null | grep -q "^/camera/camera/depth/color/points$"' || exit 1
 echo "    Camera topics are up (/camera/camera/...)."
+else
+echo ">>> [4/7] CAMERA=0: static camera TF only (no image bridging)."
+start_group "$LOGS/camera_demo_camera.log" ros2 run ares_camera camera_tf --ros-args -p spec_path:="$ARES/sim/camera_spec.yaml"
+sleep 2
+fi
 
 # ---------- 4b. /clock + ground truth bridge (sim time for the ROS side; truth is for sensor emulators / evaluation only) ----------
-start_group "$LOGS/camera_demo_simbridge.log" ros2 launch ares_virtual_sensors sim_bridges.launch.py
-wait_for 30 "/clock and /sim/ground_truth/odom" \
+start_group "$LOGS/camera_demo_simbridge.log" ros2 launch ares_virtual_sensors sim_bridges.launch.py ${SB_ARGS:-}
+wait_for 60 "/clock and /sim/ground_truth/odom" \
   bash -c 'ros2 topic list 2>/dev/null | grep -q "^/clock$" && ros2 topic list 2>/dev/null | grep -q "^/sim/ground_truth/odom$"' || exit 1
 echo "    /clock and /sim/ground_truth/odom are up."
 
@@ -221,12 +228,9 @@ FWD=false; [ "$BASELINE" = "mars" ] && FWD=true
 echo "    virtual sensors are up; forwarding the VIO to PX4 as external vision: $FWD"
 sleep 3
 
-# ---------- NODES: ares_bridge (talks to PX4) + mission client (talks only to the bridge) ----------
-if [ "$#" -eq 0 ]; then
-  set -- -p mission:=square -p height:=2.0 -p square_side:=8.0 -p speed:=1.0 -p hover_time:=6.0
-fi
-echo ">>> [7/7] Starting ares_bridge (arming, offboard, landing) and the mission client: $*"
-echo "    Watch the Gazebo window. Ctrl+C = stop the client; the bridge then lands the drone and quits."
+# ---------- 6b2. ares_bridge FIRST (it forwards the VIO to PX4), then wait until PX4 is ready ----------
+# PX4 only reports "Ready for takeoff" once EKF2 has a horizontal position source; with BASELINE=mars that is the VIO forwarded by the bridge.
+# The bridge stays in WAIT_CMD (nothing sent to PX4 except the VIO) until the mission client publishes its first setpoint.
 # Run the executables directly (not via `ros2 run`): we must signal and wait on the REAL processes.
 BRIDGE_EXE="$ARES/ros2_ws/install/ares_bridge/lib/ares_bridge/ares_bridge"
 CLIENT_EXE="$ARES/ros2_ws/install/ares_offboard/lib/ares_offboard/square_client"
@@ -236,11 +240,44 @@ done
 NODE_GROUP=1   # keep the bridge/client as waitable children
 start_group "$LOGS/camera_demo_bridge.log" "$BRIDGE_EXE" --ros-args -p exit_after_land:=true -p use_sim_time:=true -p forward_vio:=$FWD
 BRIDGE_PID=$LAST_PID
-sleep 2
-start_group "$LOGS/camera_demo_node.log" "$CLIENT_EXE" --ros-args -p use_sim_time:=true "$@"
-NODE_PID=$LAST_PID
 tail -n +1 -f "$LOGS/camera_demo_bridge.log" --pid="$BRIDGE_PID" 2>/dev/null | sed -u 's/\x1b\[[0-9;]*m//g' &
 TAIL1=$!
+wait_for 150 "PX4 'Ready for takeoff' (needs Gazebo + QGC + the VIO; see $LOGS/camera_demo_sim.log)" \
+  grep -q 'Ready for takeoff' "$LOGS/camera_demo_sim.log" || { echo "Last sim log lines:"; tail -n 8 "$LOGS/camera_demo_sim.log" | cut -c1-140; exit 1; }
+echo "    PX4 is ready."
+
+# ---------- 6c. rosbag recording (RECORD_DIR=<dir>): topics from scripts/dataset_topics.txt, on sim time; the PX4 ulog is copied at the end ----------
+REC_PID=""
+stop_recorder() {
+  [ -n "$REC_PID" ] || return 0
+  kill -INT -- "-$REC_PID" 2>/dev/null
+  for _ in $(seq 25); do kill -0 "$REC_PID" 2>/dev/null || break; sleep 1; done
+  REC_PID=""
+}
+if [ -n "${RECORD_DIR:-}" ]; then
+  mkdir -p "$RECORD_DIR"; rm -rf "$RECORD_DIR/bag"; touch "$RECORD_DIR/.start"
+  {
+    echo "date: $(date -Is)"; echo "git_commit: $(cd "$ARES" && git rev-parse --short HEAD)"; echo "git_dirty_files: $(cd "$ARES" && git status --short | wc -l)"
+    echo "baseline: $BASELINE"; echo "px4_params_file: $PX4_PARAMS_FILE"; echo "virtual_sensor_args: ${VS_ARGS:-}"; echo "sim_bridge_args: ${SB_ARGS:-}"
+    echo "client_args: $*"
+  } > "$RECORD_DIR/run_info.txt"
+  cp "$ARES/ros2_ws/src/ares_virtual_sensors/config/virtual_sensors.yaml" "$RECORD_DIR/virtual_sensors.yaml"
+  cp "$PX4_PARAMS_FILE" "$RECORD_DIR/px4_params.txt"; cp "$ARES/sim/camera_spec.yaml" "$ARES/sim/rangefinder_spec.yaml" "$RECORD_DIR/"
+  mapfile -t REC_TOPICS < <(grep -v '^\s*#' "$ARES/scripts/dataset_topics.txt" | grep -v '^\s*$')
+  echo ">>> [6c] Recording ${#REC_TOPICS[@]} topics to $RECORD_DIR/bag (sim time)..."
+  start_group "$LOGS/camera_demo_bag.log" ros2 bag record -s mcap --use-sim-time --node-name rosbag2_recorder -o "$RECORD_DIR/bag" --topics "${REC_TOPICS[@]}"
+  REC_PID=$LAST_PID
+  sleep 4
+fi
+
+# ---------- NODES: ares_bridge (talks to PX4) + mission client (talks only to the bridge) ----------
+if [ "$#" -eq 0 ]; then
+  set -- -p mission:=square -p height:=2.0 -p square_side:=8.0 -p speed:=1.0 -p hover_time:=6.0
+fi
+echo ">>> [7/7] Starting ares_bridge (arming, offboard, landing) and the mission client: $*"
+echo "    Watch the Gazebo window. Ctrl+C = stop the client; the bridge then lands the drone and quits."
+start_group "$LOGS/camera_demo_node.log" "$CLIENT_EXE" --ros-args -p use_sim_time:=true "$@"
+NODE_PID=$LAST_PID
 tail -n +1 -f "$LOGS/camera_demo_node.log" --pid="$NODE_PID" 2>/dev/null | sed -u 's/\x1b\[[0-9;]*m//g' &
 TAIL2=$!
 
@@ -257,6 +294,7 @@ while kill -0 "$BRIDGE_PID" 2>/dev/null; do
 done
 wait "$BRIDGE_PID" 2>/dev/null; BRC=$?
 [ "$RC" -eq 0 ] && RC=$BRC
+sleep 2; stop_recorder
 sleep 1; kill "$TAIL1" "$TAIL2" 2>/dev/null
 echo ">>> Done (exit code $RC)."
 exit "$RC"

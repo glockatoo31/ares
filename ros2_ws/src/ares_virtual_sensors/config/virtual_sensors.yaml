@@ -2,7 +2,7 @@
 # Each sensor has:  spec:   what the sensor IS (rate, frames, limits, reported uncertainty). Never zeroed.
 #                   errors: every error term. Set any number to 0 (or a list to []) to remove that error;
 #                           launch with `perfect:=true` to zero ALL of them at once.
-# Times are SIM seconds. Dropout windows count from the first ground-truth message the node sees.
+# Times are SIM seconds. Dropout windows are seconds AFTER TAKEOFF START (the moment ares_bridge reports ACTIVE); no dropouts before that.
 seed: 1                                    # fixed seed -> repeatable noise (change it for a different realisation)
 truth_topic: /sim/ground_truth/odom        # ground truth is read ONLY here (scripts/check_truth_use.sh enforces this)
 # Sensor suite (decision 2026-11-07): RealSense (VIO + depth range), gyro + accelerometer, single-point lidar. NO barometer (Mars).
@@ -30,7 +30,7 @@ vio:                                       # camera pose, like the output of a v
       yaw_rad: 0.002                                     # -> 1.1 deg after 100 s (assumption)
     latency_s: 0.05                                      # publication delay; header stamp stays the measurement time (assumption)
     latency_jitter_s: 0.0                                # uniform +-jitter added to the latency
-    dropouts_s: [[25.0, 26.0], [70.0, 71.5]]             # no messages in these windows
+    dropouts_s: [[12.0, 13.0], [40.0, 41.5]]             # no messages in these windows (s after takeoff start); the 2nd one is beyond the 35 s hover profile
 
 range:                                     # depth camera: range to the ground along the optical axis (centre pixel)
   spec:

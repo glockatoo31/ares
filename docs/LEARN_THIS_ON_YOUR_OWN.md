@@ -249,7 +249,7 @@ IMU (/sim/sensors/imu) + single-point lidar (/sim/sensors/range_down) ─┐
               evaluation tool (truth allowed here) ◀────┘  → error, NEES/NIS, plots
 ```
 
-**What exists today (Task 5)**, with pointers: sensor suite = RealSense (VIO pose + depth range), gyro, accelerometer, single-point lidar; **no barometer, because Mars has no usable air pressure** (`docs/sensors.md`, `docs/filter_inputs.md`). Every error term of the virtual sensors is in `ares_virtual_sensors/config/virtual_sensors.yaml` (zero any, or `perfect:=true`). Five flight profiles with notes on which states each excites: `SETUP_LOG.md` "Task 5-E". Datasets (`~/ares/datasets/*.npz`) come in Task 5-F. Exercise: read `profiles.py` and, for each profile, write down which of position, velocity, attitude, gyro bias and accel bias it makes observable, then compare with the log.
+**What exists today (Task 5)**, with pointers: sensor suite = RealSense (VIO pose + depth range), gyro, accelerometer, single-point lidar; **no barometer, because Mars has no usable air pressure** (`docs/sensors.md`, `docs/filter_inputs.md`). Every error term of the virtual sensors is in `ares_virtual_sensors/config/virtual_sensors.yaml` (zero any, or `perfect:=true`). Five flight profiles with notes on which states each excites: `SETUP_LOG.md` "Task 5-E". Datasets are recorded by `scripts/record_dataset.sh` into `~/ares/datasets/<profile>_<perfect|noisy>.npz` (array-by-array description: `datasets/README.md`); load and replay them with `ekf_lab/dataset.py` (`Run.events()` gives measurements in the order they ARRIVED, which is what a real-time filter sees). `ekf_lab/metrics.py` has RMSE, yaw error and NEES for judging your filter. The PX4 baseline in the datasets flies on the VIO only (`docs/sensors.md` section 10). Exercise: read `profiles.py` and, for each profile, write down which of position, velocity, attitude, gyro bias and accel bias it makes observable, then compare with the log.
 
 **Order of study**
 1. **Probability basics:** mean, covariance, Gaussian, linear transforms of Gaussians, sampling.
@@ -292,6 +292,8 @@ IMU (/sim/sensors/imu) + single-point lidar (/sim/sensors/range_down) ─┐
 | Depth frames dropped | point cloud built on the callback thread | worker thread in `camera_shim.py` (Task 3-F) |
 | Frames look rotated / mirrored in RViz | optical frame (z forward) vs body frame (x forward) | `camera_tf.py`, `ros2 run tf2_tools view_frames` |
 | Flight code looks perfect in sim | it read ground truth | `scripts/check_truth_use.sh` |
+| PX4 is as accurate as the sensors should not allow | the simulator fed it ground truth (Gazebo odometry plugin topic = PX4's visual-odometry input) | compare its error to the VIO's own error; ulog must show ONE `vehicle_visual_odometry` source (`validate_dataset.py`) |
+| A flight ends one second after takeoff | `use_sim_time` clock is 0 until the first `/clock` message | client waits for a valid clock (`square_client.py`) |
 | A script quits right after "ready" | bash function returned a false exit status (no `return 0`) | read the function's last command |
 | `ros2 run` wrapper exits before the node | signal sent to the wrapper, not the real process | run the node executable directly |
 | PX4 baseline uses a barometer we will not have | EKF2 fuses the simulator's Gazebo air-pressure sensor by default | `docs/sensors.md` open question; EKF2 params `EKF2_BARO_CTRL`, `EKF2_HGT_REF` |
@@ -300,6 +302,9 @@ IMU (/sim/sensors/imu) + single-point lidar (/sim/sensors/range_down) ─┐
 | Vehicle lags the figure-8 by metres in sim only | profile timed with the wall clock while the sim runs at 0.65x | use the ROS clock with `use_sim_time:=true` (`square_client.py`) |
 | Virtual range off by a constant 33 cm | Gazebo's ground at the pad is 0.24 m below the terrain model | `ground.z_offset_m` in `virtual_sensors.yaml`; `scripts/check_virtual_sensors.py` |
 | Ground truth sneaks out through the IMU | the Gazebo IMU message includes world orientation | bridged to `/sim/ground_truth/imu_raw`; only `imu_relay` strips it |
+| PX4 will not fly without GNSS | no horizontal position source | feed the VIO as external vision: `forward_vio:=true`, `sim/px4_params_mars.txt` |
+| Rosbag times and message stamps disagree | the recorder stamps arrival with the wall clock | `ros2 bag record --use-sim-time` (done in `run_camera_demo.sh`) |
+| ulog times vs ROS sim times | PX4 log time is PX4 boot time | equal to sim time here (offset measured 0 by correlating heights), stored in each npz `meta_json` |
 
 ## Glossary
 
@@ -352,6 +357,9 @@ IMU (/sim/sensors/imu) + single-point lidar (/sim/sensors/range_down) ─┐
 - **Slant range**: distance along a tilted sensor axis to the ground; height needs the tilt (attitude) as well.
 - **REP-117 range convention**: out-of-range `sensor_msgs/Range` readings are `+inf` (too far) or `-inf` (too near).
 - **Velocity feed-forward**: sending the planned velocity along with the position setpoint so the controller does not lag the path.
+- **Arrival order vs stamp order**: a delayed sensor (VIO, 50 ms) is stamped earlier than IMU samples that arrived before it; a filter must apply it at its stamp time, not when it arrives.
+- **rosbag / mcap**: ROS 2's recorder; the file format `mcap` is read back with `rosbag2_py`.
+- **External vision (EV)**: PX4's name for a pose measurement from outside the autopilot (here the VIO); it replaces GNSS and magnetometer.
 
 ## Suggested weekly rhythm
 

@@ -22,7 +22,8 @@ import yaml
 from builtin_interfaces.msg import Time as TimeMsg
 from nav_msgs.msg import Odometry
 from rclpy.node import Node
-from rclpy.qos import QoSProfile, ReliabilityPolicy
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from std_msgs.msg import String
 from sensor_msgs.msg import Range
 from tf2_ros import Buffer, TransformListener
 
@@ -115,6 +116,8 @@ class VirtualSensors(Node):
         self.prev = None                  # previous truth sample (t, p, q)
         self.t0 = None
         self.warned_tf = False
+        self.flight_t0 = None             # sim time when ares_bridge became ACTIVE (takeoff start): the origin of the dropout windows
+        self.create_subscription(String, '/bridge/state', self._on_bridge_state, QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.create_subscription(Odometry, cfg['truth_topic'], self._on_truth,
                                  QoSProfile(depth=50, reliability=ReliabilityPolicy.BEST_EFFORT))
         self.get_logger().info(
@@ -180,8 +183,14 @@ class VirtualSensors(Node):
     def _camera_pose(self, p, q):
         return self._sensor_pose(self.cfg['vio']['spec']['camera_frame'], p, q)
 
+    def _on_bridge_state(self, m):
+        if m.data == 'ACTIVE' and self.flight_t0 is None:
+            self.flight_t0 = self.get_clock().now().nanoseconds * 1e-9
+            self.get_logger().info(f'bridge ACTIVE: dropout windows now count from sim time {self.flight_t0:.2f} s')
+
     def _in_dropout(self, sensor, ts):
-        return models.in_windows(ts - self.t0, sensor.dropouts)
+        # Dropout windows are seconds after takeoff start (bridge ACTIVE). Before that there are no dropouts.
+        return self.flight_t0 is not None and models.in_windows(ts - self.flight_t0, sensor.dropouts)
 
     # ------------------------------------------------------------------ the three sensors
     def _sample_vio(self, s, ts, p, q, dt):

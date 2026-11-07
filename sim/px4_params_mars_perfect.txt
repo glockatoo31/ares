@@ -1,0 +1,14 @@
+# PERFECT-sensor variant of px4_params_mars.txt: the perfect virtual VIO has no latency (only ~6 ms of queue delivery), so EKF2_EV_DELAY is 6 ms, not 50 ms.
+# PX4 parameters for the MARS baseline, typed into PX4's shell after boot (PX4 source tree NOT edited). Select with BASELINE=mars (default).
+# Sensor suite: no barometer, no GNSS, no magnetometer. Horizontal position and yaw come from the VIO (external vision, forwarded by
+# ares_bridge with forward_vio:=true), height from the lidar, attitude/rates from the IMU.
+# Definitions: PX4-Autopilot/src/modules/ekf2/params_{barometer,range_finder,gnss,magnetometer,external_vision}.yaml, module.yaml
+param set EKF2_BARO_CTRL 0
+param set EKF2_RNG_CTRL 2
+param set EKF2_HGT_REF 2
+param set EKF2_GPS_CTRL 0
+param set EKF2_MAG_TYPE 5
+param set EKF2_EV_CTRL 9
+param set EKF2_EV_DELAY 6
+ekf2 stop
+ekf2 start

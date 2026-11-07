@@ -20,12 +20,12 @@ Start order (sim running first): `ros2 launch ares_virtual_sensors sim_bridges.l
 | Role | Topic | Notes |
 |---|---|---|
 | Truth | `/sim/ground_truth/odom`, `/sim/ground_truth/imu_bias` | pose 250 Hz exact ENU/FLU; the injected IMU biases. **Evaluation tools and sensor emulators only** (`scripts/check_truth_use.sh`) |
-| Baseline estimator | `/state/odom` | PX4's EKF2 output, ENU/FLU, with covariance; stamped on receipt in sim time. In the default Mars configuration it uses **only VIO (external vision), lidar height and the IMU** (no baro, GNSS or magnetometer), see `docs/sensors.md` section 10. Measured on an `est_square` flight: position error vs truth RMS 0.36 m (max 0.45), yaw RMS 0.43 deg. Because PX4 trusts the VIO, **the vehicle itself flies on the drifting VIO** |
+| Baseline estimator | `/state/odom` | PX4's EKF2 output, ENU/FLU, with covariance; stamped on receipt in sim time. In the default Mars configuration it uses **only VIO (external vision), lidar height and the IMU** (no baro, GNSS or magnetometer), see `docs/sensors.md` section 10. Measured on the datasets: horizontal error vs truth RMS 0.09 to 0.14 m in noisy runs (about the VIO's own error), 0.01 to 0.03 m in perfect runs; yaw 0.2 to 0.6 deg; its z is height above the terrain (offset ~+0.36 m). Table in `datasets/README.md`. Because PX4 trusts the VIO, **the vehicle itself flies on the drifting VIO** |
 | PX4's own IMU | `/fmu/out/sensor_combined` | **decimated, do not integrate it** (use `/sim/sensors/imu`) |
 | PX4 internals | `/fmu/out/vehicle_odometry`, `vehicle_attitude`, `estimator_status_flags`, ulog | PX4 stamps are wall-clock epoch, not sim time |
 
-## Offline, for developing without the simulator (Part F, not built yet)
-`~/ares/datasets/<profile>_<perfect|noisy>.npz`: one file per run, every topic as its own time-stamped arrays (not resampled), plus `README.md` describing each array. Each profile will be recorded once with perfect virtual sensors and once with the default noise. Until then, run a profile live as above.
+## Offline, for developing without the simulator
+`~/ares/datasets/<profile>_<perfect|noisy>.npz` for hover, square, figure8, steps, out_and_back (10 files). One file per run, every topic as its own time-stamped arrays (not resampled); `datasets/README.md` describes every array, the conventions and the known quirks. Load and replay with `ekf_lab/dataset.py` (`Run.events()` = measurements in arrival order), score with `ekf_lab/metrics.py`. Re-create with `scripts/record_dataset.sh all`; check with `scripts/validate_dataset.py`.
 
 ## The five flight profiles
 Defined in `ros2_ws/src/ares_offboard/ares_offboard/profiles.py` (`est_*`), flown through `ares_bridge` by `square_client` (`mission:=est_hover|est_square|est_figure8|est_steps|est_out_and_back`). What each one excites is in SETUP_LOG.md "Task 5-E".
