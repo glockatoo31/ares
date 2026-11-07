@@ -9,14 +9,14 @@
       <parent>base_link</parent><child>camera_link</child>
       <pose relative_to="base_link">0.34 0 0.045 0 0 0</pose>
     </joint>
-    <!-- Ground truth (Task 5-A): Gazebo's world pose of this model, ENU, odom -> base_link. 3-D, sim-time stamps, 100 Hz.
+    <!-- Ground truth (Task 5-A): Gazebo's world pose of this model, ENU, odom -> base_link. 3-D, sim-time stamps, every 4 ms physics step.
          Only ares_virtual_sensors and evaluation tools may use it (scripts/check_truth_use.sh enforces that). -->
     <plugin filename="gz-sim-odometry-publisher-system" name="gz::sim::systems::OdometryPublisher">
       <dimensions>3</dimensions>
       <odom_frame>odom</odom_frame>
       <robot_base_frame>base_link</robot_base_frame>
       <odom_topic>/sim/ground_truth/odom</odom_topic>
-      <odom_publish_frequency>100</odom_publish_frequency>
+      <odom_publish_frequency>250</odom_publish_frequency>
     </plugin>
   </model>
 </sdf>

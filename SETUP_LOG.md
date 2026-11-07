@@ -461,3 +461,11 @@ Measured: Gazebo-origin stamps (truth, cameras) are sim seconds since sim start 
 
 ### `scripts/check_truth_use.sh`
 Runs `ros2 topic info -v` on every `/sim/ground_truth/*` topic, prints the subscribing nodes and exits 1 if one does not match the allowlist (`ares_virtual_sensors*`, `virtual_*`, `ares_eval*`, `ares_record*`, `rosbag2_recorder`, `ares_truth_check`). Tested: allowed-only -> PASS (exit 0); adding a node named `evil_estimator` -> FORBIDDEN, FAIL (exit 1); no subscribers -> PASS. Limit: it checks the live graph by node NAME, so it cannot catch a forbidden node that renames itself or one that is not running at the time. Run it after launching the full stack.
+
+## Task 5-B: raw sensors on ROS 2
+Details, units, frames and timestamp meaning are in `docs/sensors.md`. Tools: `scripts/sensor_rates.py` (per-topic rate by wall clock and by stamps, max gap, stamp vs sim clock). Docs used: PX4 v1.17 message definitions in px4_msgs (SensorCombined, SensorBaro, VehicleAirData), PX4's `dds_topics.yaml` (what is exported), the SDF of PX4's `x500_base` (noise models).
+- IMU `/fmu/out/sensor_combined`: FRD, rad/s and m/s^2, ~100 Hz but **decimated** (8/12 ms spacing, each message is one 4 ms sample), stamps in wall-clock epoch. Gravity at rest reads z = -9.81 (specific force, FRD).
+- Barometer: **not exported by PX4 over DDS** (no sensor_baro/vehicle_air_data in dds_topics.yaml, PX4 tree untouched). Bridged the Gazebo air-pressure sensor as `/sim/sensors/air_pressure` (FluidPressure, Pa, 50.0 Hz exactly, sim stamps, sigma 3 Pa).
+- Camera IMU: none in our model.
+- Found while measuring: ground truth was publishing at 83.3 Hz, not 100 Hz (publish period 10 ms is not a multiple of the 4 ms physics step); set to 250 Hz (every step). The Gazebo IMU message carries world orientation, so it is deliberately not bridged raw.
+- Concepts: *specific force* = what an accelerometer measures (acceleration minus gravity), hence -9.81 on z when level in a down-positive frame. *Decimation* = dropping samples; integrating a decimated stream as if contiguous loses rotation.

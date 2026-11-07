@@ -8,6 +8,17 @@ that you already ran.
 Rule for yourself: **never move to the next stage until you can do the "you know it when" check
 without looking anything up.**
 
+**This is a living document.** Every time we use a new skill, tool, or concept in this repo, a section
+(or glossary entry / "what bit us" row) is added here, so this file always covers everything in `~/ares`.
+Stages 1-7 are the foundations; Stages 8-11 describe what we built on top (Mars world, camera, bridge,
+ground-truth firewall) and what comes next (estimation).
+
+## Contents
+Stage 1 Terminal | 2 ROS 2 | 3 Python | 4 PX4 | 5 Logs and debugging | 6 Exercises | 7 Toward ARES |
+**8 Simulation: worlds, models, sensors | 9 The ARES architecture (bridge, frames, truth firewall) |
+10 How to rebuild the whole thing from scratch | 11 Estimation: the road to your EKF** |
+What bit us | Glossary
+
 ---
 
 ## The map: what talks to what
@@ -148,6 +159,119 @@ Things to look up (questions, not answers I can give you from this repo): how ro
 
 ---
 
+## Stage 8: Simulation: worlds, models, sensors (1-2 weeks)
+
+What we built (Tasks 3-A to 3-G). Where to look is in brackets.
+
+**Concepts**
+- **Gazebo Harmonic (gz-sim 8)** is the physics + rendering simulator. **SDF** (Simulation Description Format) is the XML that describes worlds, models, links, joints, sensors, and plugins.
+- **World vs. model:** the world (`sim/worlds/ares_mars.sdf`) holds terrain, lighting, physics settings, and the models placed in it. A model (`sim/models/ares_x500/`) is the vehicle, with links, inertia, visuals, collisions, and sensors.
+- **Heightmap terrain:** a greyscale image where pixel brightness is elevation. Gazebo turns it into a mesh (`sim/tools/make_mars_terrain.py`, `make_mars_textures.py`). We hit a height-normalisation bug, and the fix is in commit 782514a. Collision uses a mesh, not the heightmap (commit 527dc0f).
+- **Generated files, one source of truth:** `sim/camera_spec.yaml` holds every camera number (resolution, rate, field of view, mount pose). `sim/tools/build_ares_x500.py` reads it and *generates* the SDF models and `camera_bridge.yaml`. Never edit generated files by hand. Change the yaml and re-run the script.
+- **Camera model (D435i-like):** colour stream 1280x720 @ 30 Hz, 69 deg HFOV. Depth stream 848x480 @ 30 Hz, 87 deg HFOV, range 0.28-10 m. A camera has a **focal length in pixels** derived from image width and HFOV (`fx = (W/2) / tan(HFOV/2)`), and this feeds `CameraInfo`.
+- **Mount geometry:** we moved the camera to a nose bracket because the front rotor disc was visible at the image edge. Lesson: check your sensor's field of view for self-occlusion.
+- **Sensor-to-ROS bridge:** `ros_gz_bridge` (`sim/camera_bridge.yaml`, `sim/sim_bridge.yaml`) maps Gazebo transport topics to ROS 2 topics with matching types. Direction matters (`GZ_TO_ROS`).
+- **Matching a real driver:** we named topics and frames like the `realsense2_camera` ROS driver (`/camera/camera/color/image_raw`, ...) and checked this against the driver's source (commit edfd445). Reason: your perception code then runs unchanged on a real camera.
+- **Depth encodings:** Gazebo gives 32-bit float metres. RealSense publishes `16UC1` in millimetres. `ares_camera/camera_shim.py` converts, and also builds a point cloud. Dropped depth frames were fixed by moving the cloud work to a worker thread (Task 3-F).
+- **TF (transform tree):** `ares_camera/camera_tf.py` publishes static transforms `base_link -> camera_link -> camera_*_frame -> camera_*_optical_frame`. **Optical frames** use x right, y down, z forward, which is not the body-frame convention (x forward, y left, z up). Mixing them up is a classic bug.
+- **Visualisation:** RViz2 (`sim/ares.rviz`: image, point cloud, TF) and `rqt_image_view` (`sim/tools/rqt_view.py`).
+- **Performance:** **RTF** (real-time factor) is sim seconds per wall second. ~1.0 is good, and below ~0.9 means the machine is overloaded, which hurts every timing-sensitive thing. Measure with `sim/tools/rtf.py`, `perf_monitor.py`, `topic_rates.py`. Findings: ROS's vendored Gazebo ran ~2x slower, so `sim/launch_sim.sh` starts Gazebo + PX4 in a ROS-free environment. The Gazebo GUI leaks ~6 GB/h and crashed in the NVIDIA D3D12 driver when started alongside RViz, so it starts last.
+- **One-command launcher:** `run_camera_demo.sh` starts the sim, agent, QGC, camera bridge, viewers, and the mission, with clean two-stage Ctrl+C (first = land, second = kill). It uses `trap`, process groups, pre-flight checks, and a "no stale processes" check. This is Stage 1 skills applied.
+
+**Do**
+- Open `sim/camera_spec.yaml`, change `color.hfov_deg` to 90, regenerate, restart, and compare the RViz image. Change it back.
+- Put a second camera 0.3 m higher in the spec and get it all the way to a ROS topic.
+- `ros2 run tf2_tools view_frames` and read the PDF. Find the optical frame and say which way z points.
+- `ros2 topic hz /camera/camera/depth/image_rect_raw` and `ros2 topic echo --once /camera/camera/color/camera_info`. Verify `fx` from the formula above.
+
+**You know it when:** you can add a sensor to the drone (SDF + spec + bridge + TF) without help and explain why each of the four pieces is needed.
+
+## Stage 9: The ARES architecture: bridge, frames, truth firewall (1 week)
+
+What we built (Task 5, commits 9809d6c and f2cda3f).
+
+```
+ mission client ──/cmd/setpoint_safe (ares_msgs/Setpoint, ENU)──▶  ares_bridge  ──▶ /fmu/in/* (NED) ──▶ PX4
+ (square_client)                                                       │
+                              /state/odom (nav_msgs/Odometry, ENU) ◀───┘ ◀── /fmu/out/vehicle_odometry
+ Gazebo ──/sim/ground_truth/odom──▶ ONLY: ares_virtual_sensors (emulators), evaluation tools
+```
+
+**Concepts**
+- **Single gateway pattern:** `ares_bridge` is the *only* node that talks to PX4. Everything else speaks ROS conventions (ENU, standard messages). Benefit: one place for frame conversion, safety, and timeouts. Your EKF and planner never see PX4 types.
+- **Custom messages:** `ares_msgs/msg/Setpoint.msg`. A message package uses CMake + `rosidl`, and must be built (`colcon build`) and sourced before Python can import it.
+- **Frame conversion (`ares_bridge/conversions.py`):** ENU <-> NED is a fixed axis permutation (swap x/y, negate z). Body FLU <-> FRD flips y and z. Quaternions must be converted consistently. PX4 orders them w,x,y,z, and ROS orders them x,y,z,w. This module is pure functions with unit tests in `ares_bridge/tests/`. Pure functions are testable without the simulator.
+- **State machine in the bridge:** WAIT_CMD -> PREFLIGHT -> ARMING -> ACTIVE -> LANDING -> IDLE. Transitions are driven by events: the first setpoint, a 1 s heartbeat, arm confirmation, a command timeout (no setpoint for `cmd_timeout_s` triggers landing), landing detected. IDLE only re-arms after the command stream has gone silent and a *new* one starts, so a stale client cannot relaunch the drone.
+- **Fail-safe thinking:** what should the vehicle do when its commander dies? Here: land. Design the dead-man behaviour first, not last.
+- **Steady clock vs. system clock:** the 20 Hz stream uses `STEADY_TIME`, since WSL2's wall clock steps backwards. Messages sent to PX4 carry `timestamp = 0` so PX4 stamps them itself.
+- **Odometry out (`px4_odom.py`):** converts PX4 `VehicleOdometry` (NED/FRD) into `nav_msgs/Odometry` (ENU/FLU) on `/state/odom`. This is the PX4 EKF2 estimate, **not truth**. You will later compare your own estimator against it.
+- **Sim time:** `/clock` is bridged from Gazebo (`sim/sim_bridge.yaml`). Nodes can use `use_sim_time:=true`, so messages are stamped with simulated time. Essential for sensor emulation, bagging, and fusing measurements by timestamp.
+- **The ground-truth firewall:** the sim publishes the true pose on `/sim/ground_truth/odom` (a Gazebo `OdometryPublisher` plugin). A flight algorithm that reads truth looks perfect in sim and is useless on hardware. `scripts/check_truth_use.sh` lists subscribers of `/sim/ground_truth/*` and fails if one is not on the allowlist. Run it after launching the sim. It enforces the rule in `CLAUDE.md`.
+- **Sensor emulators:** `ares_virtual_sensors` is the one place allowed to read truth. Its job is to turn truth into *realistic sensor data*: truth + noise + bias + delay + dropouts. At the moment it is an empty skeleton.
+
+**Do**
+- Read `conversions.py` and write on paper where each sign flip comes from. Then read its tests.
+- Run the sim and `ros2 topic echo --once /state/odom`. Check that z is positive when the drone is above the ground (ENU) and that the same moment in `/fmu/out/vehicle_local_position_v1` has negative z (NED).
+- Run `scripts/check_truth_use.sh`. Then start `ros2 topic echo /sim/ground_truth/odom` and re-run it. It should now say FORBIDDEN. Stop the echo.
+- Kill the mission client mid-flight and watch the bridge land the drone.
+
+**You know it when:** you can draw the state machine from memory and explain why ground truth must never reach your EKF.
+
+## Stage 10: Rebuilding the whole project from scratch (checklist)
+
+Do this in a *fresh* directory like `~/ares2` once, typing everything. Each step has a check.
+
+1. **WSL2 + Ubuntu 24.04 + GPU passthrough** (`/dev/dxg`). Check: `nvidia-smi` and `glxinfo -B` work. `GALLIUM_DRIVER=d3d12 MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA` picks the dGPU.
+2. **PX4 v1.17.0** (`git clone --recursive --branch v1.17.0`), `Tools/setup/ubuntu.sh`, `make px4_sitl gz_x500`. Check: `commander takeoff` works at `pxh>`. Start QGC first or arming is denied.
+3. **ROS 2 Jazzy** + `ros-dev-tools` + `ros-jazzy-ros-gz` (`scripts/install_ros2_jazzy.sh`). Check: talker/listener.
+4. **Micro XRCE-DDS Agent v2.4.3** (NOT v3), build + install. Check: `ros2 topic list` shows ~65 `/fmu/...`.
+5. **Workspace:** `ros2_ws/src/px4_msgs` at tag v1.17.0, `colcon build --symlink-install`. Check: `ros2 topic echo --once /fmu/out/vehicle_local_position_v1`.
+6. **Offboard node** (`docs/WRITE_THE_NODE_BY_HAND.md`). Check: hover, then square, then land.
+7. **World + vehicle:** `sim/worlds/ares_mars.sdf`, `sim/models/ares_x500`, `camera_spec.yaml`, `build_ares_x500.py`. Check: Gazebo shows terrain and the drone with a camera.
+8. **Camera into ROS:** `camera_bridge.yaml`, `camera_shim.py`, `camera_tf.py`. Check: RViz shows colour image, point cloud, and TF.
+9. **Bridge + messages:** `ares_msgs`, `ares_bridge`. Check: the square flies through `/cmd/setpoint_safe`, and killing the client lands the drone.
+10. **Truth + firewall:** `sim_bridge.yaml`, `check_truth_use.sh`. Check: PASS with no subscribers, and FORBIDDEN with a stray echo.
+11. **One-command launch:** `run_camera_demo.sh`. Check: one command starts everything and Ctrl+C stops everything.
+
+Tools you use across all of these: `git` (small commits = lab notebook), `bash` scripting, `colcon`, `ros2` CLI, `gz` CLI, `pytest`, `pyulog`, `python3 -I` for untrusted data.
+
+## Stage 11: Estimation: the road to your EKF (months, this is your project)
+
+Rule of the project (`CLAUDE.md`): **you write the estimator math**, in `ekf_lab/filters/`. I (Claude) write the surroundings: sim models, sensor emulators, recording, plots, metrics, tests, ROS wrappers. When you are stuck I give hints in steps: name the concept, point at the line, and show pseudo-code only if you say "show me". This section is a map of what to study, not an answer sheet.
+
+**The pipeline you are building**
+```
+truth ─▶ ares_virtual_sensors (noise, bias, delay) ─▶ /sensors/imu, /sensors/camera/...
+                                                        │
+                                           your EKF (ekf_lab/filters)  ──▶ /ekf/odom
+                                                        │
+              evaluation tool (truth allowed here) ◀────┘  → error, NEES/NIS, plots
+```
+
+**Order of study**
+1. **Probability basics:** mean, covariance, Gaussian, linear transforms of Gaussians, sampling.
+2. **The linear Kalman filter** on a 1D toy (constant-velocity model, position measurements). Concepts: state, covariance `P`, process noise `Q`, measurement noise `R`, predict, update, innovation, Kalman gain. Write it in 30 lines, plot truth vs. estimate with the 3-sigma band.
+3. **Rigid-body kinematics:** rotation matrices, quaternions, Euler angles and why not to use them for filtering, angular velocity, body vs. world frame, gravity.
+4. **IMU model:** accelerometer and gyroscope measure specific force and angular rate. Errors are white noise + slowly drifting **bias** (random walk). Datasheet terms: noise density, bias instability. **Strapdown integration** gives the prediction.
+5. **The EKF:** linearise the nonlinear motion/measurement models (**Jacobians** `F`, `H`), propagate `P`, and update. Study the **error-state (ESKF / multiplicative) formulation** for attitude, because quaternions have 4 numbers but 3 degrees of freedom.
+6. **Measurements to fuse:** range/height (rangefinder), optical flow or visual odometry (velocity or pose), magnetometer or sun sensor (heading), and a monocular camera feature-based update. Each has noise, delay, and failure modes.
+7. **Practical filtering:** **innovation gating** (rejecting outliers by Mahalanobis distance), **delayed measurements** (camera arrives late; keep a buffer), numerical care (symmetric `P`, Joseph form), and **tuning** `Q` and `R`.
+8. **Observability:** what states can the sensors actually determine? Monocular vision gives no metric scale without another sensor. Yaw is unobservable from gravity alone.
+9. **Evaluation:** **RMSE**, **ATE** (absolute trajectory error), **NEES** (is the covariance honest vs. truth?), **NIS** (innovation consistency without truth), Monte Carlo runs.
+
+**What to read**
+- Sola, *Quaternion kinematics for the error-state Kalman filter* (free on arXiv). The standard reference for step 5.
+- Barfoot, *State Estimation for Robotics* (free PDF).
+- Bar-Shalom, *Estimation with Applications to Tracking and Navigation* for NEES/NIS.
+- PX4's own EKF2 docs and code (`PX4-Autopilot/src/modules/ekf2/`) *to read and compare against*, not to copy.
+
+**Do first (before any ROS)**
+- Offline: record `/sim/ground_truth/odom` and the emulated IMU to a CSV or bag, then run your filter in plain Python on the file. Iterate there. Move into a ROS node only when the numbers are right.
+
+**You know it when:** your filter's NEES averages near the state dimension over many runs, and you can say why it does or does not when you change `Q`.
+
+---
+
 ## What bit us (symptom -> cause -> where to look)
 
 | Symptom | Cause | Evidence/fix |
@@ -159,6 +283,12 @@ Things to look up (questions, not answers I can give you from this repo): how ro
 | Landing takes ~90 s | our setpoint stream kept running into Land mode | stop streaming once `nav_state == 18` |
 | Sim crawls after an hour, telemetry gaps | Gazebo GUI memory leak (~6 GB/h) | restart the sim each session; `free -m` |
 | Everything silently fails | version mismatch: `px4_msgs` vs firmware, XRCE agent v3 vs PX4's v2 client | check tags; `uxrce_dds.md` warning |
+| Sim runs at ~half speed | ROS's vendored Gazebo was in the environment | start Gazebo + PX4 ROS-free (`sim/launch_sim.sh`), measure with `sim/tools/rtf.py` |
+| Gazebo GUI crashes at start | NVIDIA D3D12 driver when started with other viewers | start the GUI last (`run_camera_demo.sh`) |
+| Rotor visible at the image edge | camera too close to the rotor discs | move it to a nose bracket (`camera_spec.yaml` `mount`) |
+| Depth frames dropped | point cloud built on the callback thread | worker thread in `camera_shim.py` (Task 3-F) |
+| Frames look rotated / mirrored in RViz | optical frame (z forward) vs body frame (x forward) | `camera_tf.py`, `ros2 run tf2_tools view_frames` |
+| Flight code looks perfect in sim | it read ground truth | `scripts/check_truth_use.sh` |
 | A script quits right after "ready" | bash function returned a false exit status (no `return 0`) | read the function's last command |
 | `ros2 run` wrapper exits before the node | signal sent to the wrapper, not the real process | run the node executable directly |
 
@@ -176,6 +306,37 @@ Things to look up (questions, not answers I can give you from this repo): how ro
 - **RTL**: return-to-launch failsafe.
 - **GCS**: ground control station (QGroundControl).
 - **Lockstep**: PX4 and the simulator advance time together, so sim speed (real-time factor) affects everything.
+- **SDF**: Simulation Description Format, the XML for Gazebo worlds, models, and sensors.
+- **Heightmap**: greyscale image used as terrain elevation.
+- **RTF**: real-time factor, sim time divided by wall time.
+- **ros_gz_bridge**: maps Gazebo topics to ROS 2 topics and back.
+- **TF / optical frame**: ROS coordinate transform tree / camera frame with z forward, x right, y down.
+- **CameraInfo / intrinsics**: focal lengths `fx, fy` and principal point `cx, cy`, in pixels.
+- **16UC1 / 32FC1**: depth image encodings (unsigned 16-bit millimetres / float metres).
+- **Point cloud**: set of 3D points from a depth image, `sensor_msgs/PointCloud2`.
+- **ENU / FLU vs. NED / FRD**: ROS vs. PX4 world and body frame conventions.
+- **Quaternion (w,x,y,z vs. x,y,z,w)**: attitude representation, and PX4 and ROS order the components differently.
+- **Bridge (gateway) pattern**: one node owns an external interface, and all others use clean ROS types.
+- **Dead-man timeout**: if commands stop, the vehicle lands (`cmd_timeout_s`).
+- **Sim time / `/clock` / `use_sim_time`**: nodes use the simulator's clock instead of the wall clock.
+- **Steady clock**: monotonic clock that never steps backwards (the right one for control loops).
+- **Ground truth**: the simulator's true state, which only emulators and evaluation may read.
+- **Sensor emulator**: truth + noise + bias + delay + dropouts, giving realistic sensor data.
+- **Allowlist check**: `check_truth_use.sh`, an automated test of an architecture rule.
+- **Generated file**: output of a script; edit the source (yaml), not the output.
+- **EKF**: extended Kalman filter, predict (propagate state and covariance) then update (fuse a measurement).
+- **State / covariance `P`**: the estimate and its uncertainty.
+- **`Q` / `R`**: process noise (model uncertainty) / measurement noise.
+- **Innovation (residual)**: measurement minus predicted measurement.
+- **Kalman gain**: weight between prediction and measurement.
+- **Jacobian (`F`, `H`)**: linearisation of the motion and measurement models.
+- **Error-state / multiplicative EKF**: filter the small error around a nominal state, which is the standard approach for attitude.
+- **IMU bias / random walk**: slowly drifting sensor offset, estimated as part of the state.
+- **Strapdown integration**: integrating IMU readings into attitude, velocity, and position.
+- **Gating (Mahalanobis distance)**: rejecting measurements that are statistically too far from the prediction.
+- **Observability**: whether the sensors make a state determinable at all.
+- **NEES / NIS / RMSE / ATE**: filter consistency against truth / innovation consistency without truth / root-mean-square error / absolute trajectory error.
+- **Monte Carlo**: many randomised runs to get statistics instead of one lucky trajectory.
 
 ## Suggested weekly rhythm
 
