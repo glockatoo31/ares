@@ -38,7 +38,7 @@ So PX4 messages cannot be compared with Gazebo-stamped ones by their header/`tim
 - Altitude from pressure needs a reference (QNH or the start pressure); Part D's `/virtual/baro` publishes altitude directly.
 
 ## 3. Camera IMU
-**Not present.** The D435i-like camera model (`sim/models/ares_d435i`) has colour and depth sensors only, so there is no `/camera/camera/imu` (checked: the topic is not in the ROS graph, and the Gazebo `camera_imu` topic has no publisher). The real D435i has one; adding it would be a change to `camera_spec.yaml` and the generator.
+**Not present.** (Camera mounting: pitched down 45 degrees since 2026-11-07; see SETUP_LOG.md "Task 5 decision".) The D435i-like camera model (`sim/models/ares_d435i`) has colour and depth sensors only, so there is no `/camera/camera/imu` (checked: the topic is not in the ROS graph, and the Gazebo `camera_imu` topic has no publisher). The real D435i has one; adding it would be a change to `camera_spec.yaml` and the generator.
 
 ## 4. Other simulator outputs worth knowing
 | Topic | Type | Rate (measured) | Stamp | Notes |

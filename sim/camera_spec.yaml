@@ -4,7 +4,8 @@
 mount:                    # camera_link pose relative to the drone's base_link (FLU: x forward, y left, z up)
   xyz: [0.34, 0.0, 0.045]   # on a nose bracket AHEAD of the front rotors (rotor discs reach x=0.31; at x=0.12 the right rotor
                             # disc was visible at the edge of the image). Plate edge is at 0.177, so the bracket is ~0.19 m long.
-  rpy: [0.0, 0.0, 0.0]      # level, looking along +x
+  rpy: [0.0, 0.7854, 0.0]   # pitched DOWN 45 deg (+pitch about y = nose-down in FLU): forward-looking VIO plus ground depth for height.
+                            # Task 5 decision (user, 2026-11-07). Was level [0,0,0]. Mid-image ray hits flat ground at height/sin(45) = 1.41*height.
 body:                     # D435i housing, visual/inertial only
   size: [0.025, 0.090, 0.025]
   mass_kg: 0.072

@@ -4,10 +4,10 @@
 <sdf version="1.9">
   <model name="ares_x500">
     <include merge="true"><uri>x500</uri></include>
-    <include merge="true"><uri>model://ares_d435i</uri><pose relative_to="base_link">0.34 0 0.045 0 0 0</pose></include>
+    <include merge="true"><uri>model://ares_d435i</uri><pose relative_to="base_link">0.34 0 0.045 0 0.7854 0</pose></include>
     <joint name="CameraJoint" type="fixed">
       <parent>base_link</parent><child>camera_link</child>
-      <pose relative_to="base_link">0.34 0 0.045 0 0 0</pose>
+      <pose relative_to="base_link">0.34 0 0.045 0 0.7854 0</pose>
     </joint>
     <!-- Downward rangefinder (Task 5-C), pattern of PX4 x500_lidar_down; numbers from sim/rangefinder_spec.yaml -->
     <include merge="true"><uri>model://LW20</uri><pose relative_to="base_link">0 0 -0.079 0 1.57 0</pose></include>
