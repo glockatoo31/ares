@@ -46,7 +46,8 @@ def main():
           f'frames={r[0][9]}->{r[0][8]}')
     print(f'max |horizontal err| = {err_h:.2f} m, max |height err| = {err_v:.2f} m, max z = {max(a[2] for a in r):.2f} m')
     print(f'x range {min(a[0] for a in r):.2f}..{max(a[0] for a in r):.2f}, y range {min(a[1] for a in r):.2f}..{max(a[1] for a in r):.2f}')
-    print(f'yaw (ENU) min/max {min(a[3] for a in r):.2f}/{max(a[3] for a in r):.2f} rad (commanded {r[0][7]:.2f})')
+    yerr = [abs(math.atan2(math.sin(a[3] - a[7]), math.cos(a[3] - a[7]))) for a in r]
+    print(f'yaw (ENU) max |wrapped error| {max(yerr):.2f} rad, mean {sum(yerr) / len(yerr):.2f} rad (commanded range {min(a[7] for a in r):.2f}..{max(a[7] for a in r):.2f})')
     print(f'pos x variance {r[-1][10]:.4g}; stamp[0]={n.stamps[0]:.1f}s stamp[-1]={n.stamps[-1]:.1f}s')
     rclpy.shutdown()
 
