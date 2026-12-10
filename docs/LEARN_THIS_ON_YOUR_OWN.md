@@ -217,6 +217,10 @@ What we built (Task 5, commits 9809d6c and f2cda3f).
 
 **You know it when:** you can draw the state machine from memory and explain why ground truth must never reach your EKF.
 
+**Testing the bridge itself (added 2026-11-10).** A *scenario test* flies the real stack and checks numbers, so it needs no unit-test framework: `scripts/test_bridge_paths.py` is a ROS 2 client that flies a pure-VELOCITY segment, lets the bridge land, then re-arms the same bridge and flies POSITION+VELOCITY, printing PASS/FAIL per check. Concepts: (1) **velocity-only setpoints have no height target**, so height can sag (we saw 0.3 m); send POSITION as well when height matters. (2) **Assert the state-machine sequence**, not just the end result (`LANDING -> IDLE -> WAIT_CMD -> PREFLIGHT -> ARMING -> ACTIVE`). (3) **Launcher switches for tests:** `CLIENT_EXE` and `EXIT_AFTER_LAND=false` in `run_camera_demo.sh`. **Do:** run it (command in `SETUP_LOG.md`, "Bridge path test"), then change the velocity to 2 m/s and see which check fails and why.
+
+**Real visual-inertial odometry (added 2026-11-10).** `VIO=openvins ./run_camera_demo.sh -p mission:=est_figure8` flies PX4 on OpenVINS computed from the RENDERED colour images + IMU instead of the emulator. Concepts: (1) **MSCKF**, a filter that tracks image features over a sliding window of camera poses ("clones") and updates the state from them without keeping every feature in the state; it is the VIO analogue of the EKF you are writing, and OpenVINS' source is a good reference to read (`ov_msckf/src/update/`, `ov_msckf/src/state/Propagator.cpp`). (2) **Arbitrary VIO frame**: the origin is where it initialised and the heading is whatever the IMU had then (here +-90 deg from ENU), so you must align before comparing with truth: yaw = truth heading minus estimated heading at the start, then translation (`scripts/eval_vio.py`). Aligning with a yaw fitted to positions fails when the vehicle has not moved. (3) **Initialisation deadlocks**: a VIO that needs motion to start and a flight stack that needs the VIO before it will allow motion. We hit it twice (OpenVINS waits for a "jerk" unless ZUPT is on, then ZUPT blocked its "initialized" flag). Design the startup order first. (4) **Correlated measurements**: a VIO that publishes at IMU rate carries almost no new information per message; feeding all of them to EKF2 overstates the confidence, so the adapter forwards 30 Hz. (5) **Sim-to-real caveat**: clean rendered images flatter a VIO; blur, exposure and lighting are what break real ones. **Do:** read `ros2_ws/src/ares_vio/ares_vio/ov_adapter.py` and `sim/tools/make_openvins_config.py`, then change the camera pitch in `camera_spec.yaml`, regenerate, and see how the VIO error changes.
+
 ## Stage 10: Rebuilding the whole project from scratch (checklist)
 
 Do this in a *fresh* directory like `~/ares2` once, typing everything. Each step has a check.
@@ -262,6 +266,17 @@ IMU (/sim/sensors/imu) + single-point lidar (/sim/sensors/range_down) ─┐
 8. **Observability:** what states can the sensors actually determine? Monocular vision gives no metric scale without another sensor. Yaw is unobservable from gravity alone.
 9. **Evaluation:** **RMSE**, **ATE** (absolute trajectory error), **NEES** (is the covariance honest vs. truth?), **NIS** (innovation consistency without truth), Monte Carlo runs.
 
+**Step-by-step version of this section** (phases with checkpoints, gates and portfolio artifacts): `docs/EKF_WALKTHROUGH.md`. Short on time? `docs/EKF_3HOUR_SPRINT.md` is a timeboxed 3-hour version (IMU + lidar + VIO position on the perfect datasets).
+
+**Phase 4 (strapdown dead reckoning, no filter), concepts only** (`docs/EKF_WALKTHROUGH.md` Phase 4)
+- *Do:* write a function in `ekf_lab/filters/` that takes (position, velocity, attitude) + one IMU sample + `dt` and returns the next state. Replay a dataset through it with `Run.events()` (IMU events only), score with `position_error` / `yaw_error`. Run hover_perfect, figure8_perfect, figure8_noisy. Plot error vs time on a log axis, and overlay `truth_imu_bias`.
+- *Concepts to look up:* specific force vs acceleration (what an accelerometer reports at rest); rotating body to world; attitude integration from gyro (first-order vs exact rotation-vector update, why renormalise); gravity sign and magnitude; double integration of a constant error (what power of time?); random walk growth (what power of time for white noise through one or two integrators?).
+- *Python skills:* numpy arrays and shapes, `np.cross`, `np.linalg.norm`, `scipy.spatial.transform.Rotation` (check its quaternion order: xyzw), matplotlib `semilogy`, small pure functions you can unit-test.
+- *You know it when:* from the bias size alone you can predict the time to 1 m of position error, and the plot agrees; and you can explain why the perfect run still drifts.
+
+**Update 2026-12-09: a reference ESKF now exists, written by Claude for the CDR** (you lifted the "I write the math" rule for this filter). `ekf_lab/filters/eskf.py` is the architected 16-state error-state EKF: p, v, local attitude error, gyro and accel bias, and a terrain-height state for the range sensors. It fuses the IMU (predict), lidar and depth slant range, and the VIO pose with its lever arm. Delayed measurements go through a history buffer with re-propagation, there is a chi-square gate, and the update uses Joseph form. `python3 -m ekf_lab.run_eskf [--plot] [runs]` replays the datasets and prints the comparison with PX4. `ekf_lab/tests/test_eskf.py` checks F and H against finite differences. Read it as a worked solution: for each block, say why the Jacobian entry is what it is before reading the comment.
+- *Concepts it adds:* **terrain state** (a range sensor measures height above the ground, so the ground height is estimated as a slow random walk); **re-propagation** (roll back to the stored state at the measurement stamp, update, then replay the stored IMU samples); **reset Jacobian** `G = I - [dθ/2]x` after injecting the error; **gate with re-acquisition** (accept the VIO after N consecutive rejections, so a jump after a dropout is not rejected forever); **correlated measurement error** (VIO drift is not white, so a filter that trusts its reported sigma has NEES far above 3; see the results).
+
 **What to read**
 - Sola, *Quaternion kinematics for the error-state Kalman filter* (free on arXiv). The standard reference for step 5.
 - Barfoot, *State Estimation for Robotics* (free PDF).
@@ -289,6 +304,7 @@ IMU (/sim/sensors/imu) + single-point lidar (/sim/sensors/range_down) ─┐
 | Sim runs at ~half speed | ROS's vendored Gazebo was in the environment | start Gazebo + PX4 ROS-free (`sim/launch_sim.sh`), measure with `sim/tools/rtf.py` |
 | Gazebo GUI crashes at start | NVIDIA D3D12 driver when started with other viewers | start the GUI last (`run_camera_demo.sh`) |
 | Rotor visible at the image edge | camera too close to the rotor discs | move it to a nose bracket (`camera_spec.yaml` `mount`) |
+| PX4 never "Ready for takeoff", log says `ekf2 missing data` and `wq:INS0 not available` | `ekf2 stop` then `ekf2 start` typed back to back; the restart failed | `sim/px4_param_feed.sh` pauses 3 s between them (2026-11-10). Debug lesson: probe each input (VIO rate, TF, QGC) before blaming one; the error was in PX4's own boot log |
 | Depth frames dropped | point cloud built on the callback thread | worker thread in `camera_shim.py` (Task 3-F) |
 | Frames look rotated / mirrored in RViz | optical frame (z forward) vs body frame (x forward) | `camera_tf.py`, `ros2 run tf2_tools view_frames` |
 | Flight code looks perfect in sim | it read ground truth | `scripts/check_truth_use.sh` |
@@ -305,6 +321,13 @@ IMU (/sim/sensors/imu) + single-point lidar (/sim/sensors/range_down) ─┐
 | PX4 will not fly without GNSS | no horizontal position source | feed the VIO as external vision: `forward_vio:=true`, `sim/px4_params_mars.txt` |
 | Rosbag times and message stamps disagree | the recorder stamps arrival with the wall clock | `ros2 bag record --use-sim-time` (done in `run_camera_demo.sh`) |
 | ulog times vs ROS sim times | PX4 log time is PX4 boot time | equal to sim time here (offset measured 0 by correlating heights), stored in each npz `meta_json` |
+| `import cv2` crashes with "compiled using NumPy 1.x cannot run in NumPy 2" | the pip-installed numpy 2 in `~/.local` shadows the numpy 1.26 the system OpenCV/ROS were built with | run with `PYTHONNOUSERSITE=1 python3 ...` (hides `~/.local`, keeps the ROS `PYTHONPATH`; `python3 -I` would also drop ROS) |
+| Promo video plays too fast or slow | frames written at wall-clock rate while Gazebo runs below real time | `scripts/record_pov.py` resamples to a fixed fps on SIM time (header stamps) |
+| Sped-up video still stutters, or shows two copies of a person | the sim camera only delivers ~10 real fps (the recorder repeats frames); plain frame blending ghosts when the camera is rigidly mounted on a tilting drone | drop repeated frames, interpolate with optical flow (`scripts/make_montage.py`) |
+| Gazebo `request()` from Python always hits its timeout, yet the server did the work | gz-transport's Python `request()` holds the GIL while waiting; the transport thread that must deliver the reply is blocked waiting for the GIL inside your own subscriber callbacks | do service calls in a separate process with no subscriptions (`ServiceWorker` in `sim/tools/payload_actor.py`); never call a service from inside a callback |
+| Welded payload (Gazebo `DetachableJoint`) makes the drone stick, flip or get thrown | the plugin welds when the child model exists and, in this build, did not preserve the relative pose; with the plugin on the payload the physics also made it the root of the assembly | do not fight it: carry the payload kinematically (`set_pose` from the drone pose) and swap in a dynamic copy at release (`payload_actor.py`); find such failures in the PX4 ulog (position vs `trajectory_setpoint`, pyulog) and the chase footage |
+| Heavy payload hung off-centre cannot be flown | pitch torque = m*g*offset must be covered by the rotor thrust difference; the sim motors max out at 8.55 N each | keep payload mass and arm small (here 0.3 kg at 0.14 m) |
+| Payload makes the altitude estimate wrong | a downward lidar sees the hanging pack instead of the ground | hang it aft of the lidar beam and clear of the skids (`carry_aft` in the `delivery` profile) |
 
 ## Glossary
 
@@ -360,6 +383,20 @@ IMU (/sim/sensors/imu) + single-point lidar (/sim/sensors/range_down) ─┐
 - **Arrival order vs stamp order**: a delayed sensor (VIO, 50 ms) is stamped earlier than IMU samples that arrived before it; a filter must apply it at its stamp time, not when it arrives.
 - **rosbag / mcap**: ROS 2's recorder; the file format `mcap` is read back with `rosbag2_py`.
 - **External vision (EV)**: PX4's name for a pose measurement from outside the autopilot (here the VIO); it replaces GNSS and magnetometer.
+- **Orbit / point-of-interest flight**: circle a centre at fixed radius while the yaw tracks the bearing to it (`yaw = angle_to_centre`, so yaw advances by exactly 2*pi per lap). Generated as setpoints only (`profiles.py` `orbit`); PX4 does the control.
+- **Trapezoidal speed profile**: accelerate at a limit, cruise, decelerate; used for the orbit arc length so the drone eases in and out instead of jumping to 1.5 m/s.
+- **Sim-time video recording**: stamp-based resampling of frames to a constant fps (repeat the latest frame when the sim is slow), so the clip is real-time regardless of the real-time factor. `OpenCV VideoWriter` with `avc1` writes H.264 mp4 without needing `ffmpeg`.
+- **Fixed camera mount**: no gimbal here; the camera is bolted 45 deg nose-down, so framing a subject is done with flight height and radius, not by tilting the camera.
+- **Sim-side actor**: a process that is part of the simulated world (spawns/removes models, moves a person) rather than the vehicle; it must not read ground truth for anything the vehicle uses. Here `sim/tools/payload_actor.py`, triggered by the mission's segment names.
+- **Kinematic body**: a body that is moved only by commands (`set_pose`), not by forces; used for Parth's tremor so physics does not knock him over.
+- **Kinematic carry vs physical attach**: moving a payload with `set_pose` each tick (no load on the vehicle, always stable) versus welding it with a joint (realistic mass, but the weld/solver can destabilise the vehicle). The delivery video uses the kinematic carry.
+- **GIL (Global Interpreter Lock)**: Python runs one thread of Python code at a time; a C++ call that does not release it can starve the threads that would let it finish.
+- **Event by segment name**: the mission client publishes its current segment (`/mission/segment`); helpers react to changes (edge detection), so the flight code never talks to the simulator.
+- **Frame de-duplication and retiming**: finding the frames that are not repeats (small difference between consecutive frames) and mapping output time to source time, so speed-up uses only real images.
+- **Optical-flow frame interpolation**: estimating per-pixel motion between two real frames (here OpenCV DIS) and warping both along it to build a true in-between frame; a plain blend ghosts when the whole image shifts (rigid camera on a tilting vehicle).
+- **Cross-dissolve / push-in**: a short fade between shots / a slow zoom on a shot; avoid dissolving between two shots that show the same subject large (looks like a double exposure).
+- **Terrain state / re-propagation / reset Jacobian**: see Stage 11 "reference ESKF": ground height estimated by the filter; replaying buffered IMU after a delayed update; the covariance correction after injecting an attitude error.
+- **As-built design document**: describes what the code does now, and says separately what is missing or untested; `docs/GNC_DESIGN.md` is the GNC one. Its diagrams are **Mermaid**, text blocks that GitHub and VS Code (with a Mermaid preview) draw as flowcharts and state machines.
 
 ## Suggested weekly rhythm
 

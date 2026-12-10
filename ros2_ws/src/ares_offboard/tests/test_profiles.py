@@ -85,3 +85,63 @@ def test_trapezoid_triangular_case():
 def test_unknown_name():
     with pytest.raises(ValueError):
         pf.build('loop_de_loop')
+
+
+def test_orbit_circles_parth_with_camera_on_centre_and_returns_to_start():
+    p = pf.build('orbit')
+    ce, cn, R = 4.8, 1.4, 5.0
+    seg_t = {}
+    t = 0.0
+    while t <= p.duration:
+        name, pos, yaw = p.sample(t)
+        seg_t.setdefault(name, []).append((t, pos, yaw))
+        t += 0.05
+    assert {'takeoff', 'hover', 'orbit', 'settle'} <= set(seg_t)
+    for t, pos, yaw in seg_t['orbit']:
+        assert math.hypot(pos[0] - ce, pos[1] - cn) == pytest.approx(R, abs=1e-6)
+        assert pos[2] == pytest.approx(5.5)
+        to_centre = math.atan2(cn - pos[1], ce - pos[0])
+        assert math.remainder(yaw - to_centre, 2 * math.pi) == pytest.approx(0.0, abs=1e-6)   # nose on Parth
+    yaws = np.array([y for _, _, y in seg_t['orbit']])
+    assert abs(yaws[-1] - yaws[0]) == pytest.approx(2 * math.pi, abs=1e-2)                    # one lap (sampled every 0.05 s)
+    assert p.sample(p.duration)[1] == pytest.approx((0, 0, 5.5), abs=0.05)
+
+
+def test_orbit_direction_and_laps_and_validation():
+    ccw = pf.build('orbit', loops=2)
+    cw = pf.build('orbit', loops=2, direction=-1)
+    assert ccw.duration == pytest.approx(cw.duration)
+    assert ccw.sample(ccw.duration)[2] - ccw.sample(0)[2] == pytest.approx(4 * math.pi)
+    assert cw.sample(cw.duration)[2] - cw.sample(0)[2] == pytest.approx(-4 * math.pi)
+    with pytest.raises(ValueError):
+        pf.build('orbit', radius=1.0)
+
+
+def test_delivery_sequence_geometry_and_events():
+    p = pf.build('delivery')
+    order, seen = [], {}
+    t = 0.0
+    while t <= p.duration:
+        name, pos, yaw = p.sample(t)
+        if not order or order[-1] != name:
+            order.append(name)
+        seen.setdefault(name, []).append((pos, yaw))
+        t += 0.05
+    assert order == ['alert', 'takeoff', 'to_depot', 'align', 'descend', 'grab_settle', 'grab', 'lift', 'to_parth', 'lower',
+                     'release_settle', 'release', 'climb', 'return', 'settle']
+    aft = 0.25
+    pos, yaw = seen['grab'][0]
+    # at the grab the pack (aft behind base_link along the heading) is on the pedestal at (-11, -5) and the drone is at the grab height
+    assert (pos[0] - aft * math.cos(yaw), pos[1] - aft * math.sin(yaw)) == pytest.approx((-11.0, -5.0), abs=1e-6)
+    assert pos[2] == pytest.approx(0.57)
+    assert yaw == pytest.approx(math.atan2(1.4 + 5.0, 4.8 + 11.0), abs=1e-6)                     # nose on Parth
+    rpos, ryaw = seen['release'][0]
+    assert math.hypot(rpos[0] - 4.8, rpos[1] - 1.4) == pytest.approx(1.8, abs=1e-6)              # stand-off from Parth
+    assert rpos[2] == pytest.approx(0.37)
+    assert p.sample(p.duration)[1] == pytest.approx((0, 0, 3.5), abs=1e-6)                       # back over the pad, then the bridge lands
+    assert 55 < p.duration < 90
+
+
+def test_delivery_validation():
+    with pytest.raises(ValueError):
+        pf.build('delivery', depot_e=-1.0, depot_n=0.5)     # depot on top of the base

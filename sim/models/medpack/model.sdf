@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Medical pack for the delivery demo: 0.16 x 0.24 x 0.10 m (long side across the drone), 0.3 kg. Frame origin = centre of the case. The red cross is on top and both long sides.
+     sim/tools/payload_actor.py spawns a copy of this file (renamed medpack_carried, plus a DetachableJoint plugin) under the drone at pickup. -->
+<sdf version="1.9">
+  <model name="medpack">
+    <link name="pack">
+      <inertial><mass>0.3</mass><inertia><ixx>0.0017</ixx><iyy>0.00089</iyy><izz>0.0021</izz><ixy>0</ixy><ixz>0</ixz><iyz>0</iyz></inertia></inertial>
+      <collision name="case_c"><geometry><box><size>0.16 0.24 0.10</size></box></geometry>
+        <surface><friction><ode><mu>1.0</mu><mu2>1.0</mu2></ode></friction></surface></collision>
+      <visual name="case"><geometry><box><size>0.16 0.24 0.10</size></box></geometry>
+        <material><ambient>0.95 0.95 0.93 1</ambient><diffuse>0.95 0.95 0.93 1</diffuse><specular>0.2 0.2 0.2 1</specular></material></visual>
+      <visual name="cross_top_a"><pose>0 0 0.0505 0 0 0</pose><geometry><box><size>0.10 0.03 0.002</size></box></geometry>
+        <material><ambient>0.85 0.05 0.05 1</ambient><diffuse>0.85 0.05 0.05 1</diffuse></material></visual>
+      <visual name="cross_top_b"><pose>0 0 0.0505 0 0 0</pose><geometry><box><size>0.03 0.10 0.002</size></box></geometry>
+        <material><ambient>0.85 0.05 0.05 1</ambient><diffuse>0.85 0.05 0.05 1</diffuse></material></visual>
+      <visual name="cross_side_l_a"><pose>0 0.1205 0 0 0 0</pose><geometry><box><size>0.08 0.002 0.02</size></box></geometry>
+        <material><ambient>0.85 0.05 0.05 1</ambient><diffuse>0.85 0.05 0.05 1</diffuse></material></visual>
+      <visual name="cross_side_l_b"><pose>0 0.1205 0 0 0 0</pose><geometry><box><size>0.02 0.002 0.08</size></box></geometry>
+        <material><ambient>0.85 0.05 0.05 1</ambient><diffuse>0.85 0.05 0.05 1</diffuse></material></visual>
+      <visual name="cross_side_r_a"><pose>0 -0.1205 0 0 0 0</pose><geometry><box><size>0.08 0.002 0.02</size></box></geometry>
+        <material><ambient>0.85 0.05 0.05 1</ambient><diffuse>0.85 0.05 0.05 1</diffuse></material></visual>
+      <visual name="cross_side_r_b"><pose>0 -0.1205 0 0 0 0</pose><geometry><box><size>0.02 0.002 0.08</size></box></geometry>
+        <material><ambient>0.85 0.05 0.05 1</ambient><diffuse>0.85 0.05 0.05 1</diffuse></material></visual>
+    </link>
+  </model>
+</sdf>

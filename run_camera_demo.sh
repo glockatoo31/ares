@@ -11,6 +11,7 @@
 #   (anything you pass is handed to the node as ROS parameters, see SETUP_LOG.md Task D for the list)
 # Env options:  GUI=0 (no Gazebo window)   VIEWERS=0 (no RViz2 / rqt_image_view)   USE_GPU=0 (CPU rendering)
 #               BUSCH=1 (start at Busch Student Center)   CLOUD_RATE=10.0 CLOUD_DECIMATION=2 (point cloud load)
+#               EXTRA_CMD='<command>' runs a helper alongside the mission after PX4 is ready (used by run_delivery_video.sh)
 # Logs: ~/ares/logs/camera_demo_{agent,qgc,sim,camera,rviz,rqt,gui,node}.log
 #
 # Why it is built this way (all measured, see SETUP_LOG.md Tasks 3-E/3-F):
@@ -23,6 +24,10 @@ ARES="$HOME/ares"
 LOGS="$ARES/logs"
 mkdir -p "$LOGS"
 GUI="${GUI:-1}"; VIEWERS="${VIEWERS:-1}"
+# VIO=virtual (default): the emulated VIO from ares_virtual_sensors.  VIO=openvins: REAL visual-inertial odometry (OpenVINS on the rendered
+# colour images + IMU, ares_vio package, needs ~/ares/ov_ws built); it forces the camera bridge on (colour image only, no point cloud).
+VIO="${VIO:-virtual}"; CAM_ARGS=""; VIO_TOPIC=/virtual/vio/odom
+if [ "$VIO" = "openvins" ]; then CAMERA=1; CAM_ARGS="publish_cloud:=false"; VIO_TOPIC=/vio/odom; fi
 
 # ---------- environment (works from a bare terminal) ----------
 export DISPLAY="${DISPLAY:-:0}"
@@ -41,6 +46,10 @@ set +u
 source /opt/ros/jazzy/setup.bash
 # shellcheck disable=SC1091
 source "$ARES/ros2_ws/install/setup.bash"
+if [ "$VIO" = "openvins" ]; then
+  [ -f "$ARES/ov_ws/install/setup.bash" ] || { echo "ERROR: VIO=openvins but ~/ares/ov_ws is not built (SETUP_LOG.md, OpenVINS)"; exit 1; }
+  source "$ARES/ov_ws/install/setup.bash"
+fi
 set -u
 
 # ---------- pre-flight checks ----------
@@ -168,8 +177,11 @@ echo ">>> [3/7] Starting Mars world + PX4 SITL + ares_x500 (takes ~45-60 s)..."
 # BASELINE=mars (default): PX4 flies on VIO (external vision) + lidar height + IMU, no GNSS/magnetometer/barometer (sim/px4_params_mars.txt).
 # BASELINE=partial: baro off and lidar height, but GNSS and magnetometer still on (sim/px4_params_partial.txt).
 BASELINE="${BASELINE:-mars}"
+# the real VIO (OpenVINS) delivers an almost current pose, so by default it has its own EKF2_EV_DELAY (see the header of that file);
+# an explicit PX4_PARAMS_FILE from the caller always wins
+if [ -z "${PX4_PARAMS_FILE:-}" ] && [ "$VIO" = "openvins" ] && [ "$BASELINE" = "mars" ]; then PX4_PARAMS_FILE="$ARES/sim/px4_params_mars_openvins.txt"; fi
 PX4_PARAMS_FILE="${PX4_PARAMS_FILE:-$ARES/sim/px4_params_$BASELINE.txt}"
-start_group "$LOGS/camera_demo_sim.log" bash -c "{ cat '$PX4_PARAMS_FILE'; exec tail -f /dev/null; } | HEADLESS=1 MODEL=ares_x500 '$ARES/sim/launch_sim.sh'"
+start_group "$LOGS/camera_demo_sim.log" bash -c "{ '$ARES/sim/px4_param_feed.sh' '$PX4_PARAMS_FILE'; exec tail -f /dev/null; } | HEADLESS=1 MODEL=ares_x500 '$ARES/sim/launch_sim.sh'"
 wait_for 200 "/fmu topics in ROS 2 (PX4 booted and the agent is connected; see $LOGS/camera_demo_sim.log)" \
   bash -c 'ros2 topic list 2>/dev/null | grep -q "/fmu/out/vehicle_status_v1"' || { echo "Last sim log lines:"; tail -n 8 "$LOGS/camera_demo_sim.log" | cut -c1-140; exit 1; }
 echo "    ROS 2 sees PX4's /fmu topics. (PX4 is not 'ready for takeoff' until the VIO reaches it: waiting happens in step 6b2.)"
@@ -178,9 +190,9 @@ echo "    ROS 2 sees PX4's /fmu topics. (PX4 is not 'ready for takeoff' until th
 if [ "${CAMERA:-1}" = "1" ]; then
 echo ">>> [4/7] Starting camera bridge, realsense-compatibility shim and static TF..."
 start_group "$LOGS/camera_demo_camera.log" ros2 launch ares_camera camera.launch.py \
-    "cloud_rate_hz:=${CLOUD_RATE:-10.0}" "cloud_decimation:=${CLOUD_DECIMATION:-2}"
+    "cloud_rate_hz:=${CLOUD_RATE:-10.0}" "cloud_decimation:=${CLOUD_DECIMATION:-2}" $CAM_ARGS
 wait_for 40 "camera topics (/camera/camera/color/image_raw)" \
-  bash -c 'ros2 topic list 2>/dev/null | grep -q "^/camera/camera/color/image_raw$" && ros2 topic list 2>/dev/null | grep -q "^/camera/camera/depth/color/points$"' || exit 1
+  bash -c 'ros2 topic list 2>/dev/null | grep -q "^/camera/camera/color/image_raw$" && { [ -n "$0" ] || ros2 topic list 2>/dev/null | grep -q "^/camera/camera/depth/color/points$"; }' "$CAM_ARGS" || exit 1
 echo "    Camera topics are up (/camera/camera/...)."
 else
 echo ">>> [4/7] CAMERA=0: static camera TF only (no image bridging)."
@@ -225,6 +237,13 @@ echo ">>> [6b] Starting ares_virtual_sensors (VS_ARGS='${VS_ARGS:-}')..."
 start_group "$LOGS/camera_demo_vs.log" ros2 launch ares_virtual_sensors virtual_sensors.launch.py camera_tf:=false ${VS_ARGS:-}
 wait_for 40 "/virtual/vio/odom" bash -c 'ros2 topic list 2>/dev/null | grep -q "^/virtual/vio/odom$"' || exit 1
 FWD=false; [ "$BASELINE" = "mars" ] && FWD=true
+if [ "$VIO" = "openvins" ]; then
+  echo ">>> [6b] VIO=openvins: starting OpenVINS (colour camera + IMU) and its adapter; waiting for the first /vio/odom (initialises on the pad)..."
+  start_group "$LOGS/camera_demo_vio.log" ros2 launch ares_vio openvins.launch.py
+  wait_for "${VIO_WAIT:-120}" "/vio/odom from OpenVINS (see $LOGS/camera_demo_vio.log)" \
+    bash -c 'timeout 5 ros2 topic echo --once /vio/odom >/dev/null 2>&1' || { echo "Last VIO log lines:"; tail -n 8 "$LOGS/camera_demo_vio.log" | cut -c1-150; exit 1; }
+  echo "    OpenVINS is publishing /vio/odom."
+fi
 echo "    virtual sensors are up; forwarding the VIO to PX4 as external vision: $FWD"
 sleep 3
 
@@ -233,18 +252,25 @@ sleep 3
 # The bridge stays in WAIT_CMD (nothing sent to PX4 except the VIO) until the mission client publishes its first setpoint.
 # Run the executables directly (not via `ros2 run`): we must signal and wait on the REAL processes.
 BRIDGE_EXE="$ARES/ros2_ws/install/ares_bridge/lib/ares_bridge/ares_bridge"
-CLIENT_EXE="$ARES/ros2_ws/install/ares_offboard/lib/ares_offboard/square_client"
+CLIENT_EXE="${CLIENT_EXE:-$ARES/ros2_ws/install/ares_offboard/lib/ares_offboard/square_client}"   # override to run a test scenario (scripts/test_bridge_paths.py)
 for f in "$BRIDGE_EXE" "$CLIENT_EXE"; do
   [ -x "$f" ] || { echo "ERROR: $f not found; build with: cd ~/ares/ros2_ws && colcon build (SETUP_LOG.md, ares_bridge)"; exit 1; }
 done
 NODE_GROUP=1   # keep the bridge/client as waitable children
-start_group "$LOGS/camera_demo_bridge.log" "$BRIDGE_EXE" --ros-args -p exit_after_land:=true -p use_sim_time:=true -p forward_vio:=$FWD
+start_group "$LOGS/camera_demo_bridge.log" "$BRIDGE_EXE" --ros-args -p exit_after_land:=${EXIT_AFTER_LAND:-true} -p use_sim_time:=true -p forward_vio:=$FWD -p vio_topic:=$VIO_TOPIC
 BRIDGE_PID=$LAST_PID
 tail -n +1 -f "$LOGS/camera_demo_bridge.log" --pid="$BRIDGE_PID" 2>/dev/null | sed -u 's/\x1b\[[0-9;]*m//g' &
 TAIL1=$!
 wait_for 150 "PX4 'Ready for takeoff' (needs Gazebo + QGC + the VIO; see $LOGS/camera_demo_sim.log)" \
   grep -q 'Ready for takeoff' "$LOGS/camera_demo_sim.log" || { echo "Last sim log lines:"; tail -n 8 "$LOGS/camera_demo_sim.log" | cut -c1-140; exit 1; }
 echo "    PX4 is ready."
+
+# ---------- 6b3. EXTRA_CMD: any extra helper to run alongside the mission (e.g. sim/tools/delivery_support.sh); killed with everything else ----------
+if [ -n "${EXTRA_CMD:-}" ]; then
+  echo ">>> [6b3] Starting extra helper: $EXTRA_CMD"
+  start_group "$LOGS/camera_demo_extra.log" bash -c "$EXTRA_CMD"
+  sleep "${EXTRA_WAIT:-6}"
+fi
 
 # ---------- 6c. rosbag recording (RECORD_DIR=<dir>): topics from scripts/dataset_topics.txt, on sim time; the PX4 ulog is copied at the end ----------
 REC_PID=""
@@ -288,6 +314,7 @@ while kill -0 "$NODE_PID" 2>/dev/null; do
 done
 wait "$NODE_PID" 2>/dev/null; RC=$?
 echo ">>> Client finished (exit code $RC); the bridge now lands and disarms the drone..."
+if [ "${EXIT_AFTER_LAND:-true}" = "false" ]; then sleep 2; kill -INT "$BRIDGE_PID" 2>/dev/null; fi   # persistent-bridge test: client has seen the landing, now stop the bridge
 while kill -0 "$BRIDGE_PID" 2>/dev/null; do
   wait "$BRIDGE_PID" 2>/dev/null
   if [ "$FORCE" = "1" ]; then kill -INT "$BRIDGE_PID" 2>/dev/null; kill -INT "$BRIDGE_PID" 2>/dev/null; break; fi

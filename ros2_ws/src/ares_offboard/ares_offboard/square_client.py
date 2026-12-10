@@ -30,26 +30,26 @@ from ares_offboard import profiles
 
 RATE_HZ = 20.0
 ACTIVE_TIMEOUT_S = 40.0
+NUM_PARAMS = ('height', 'takeoff_duration', 'hover_time', 'square_side', 'speed', 'settle_time', 'yaw', 'amplitude', 'period', 'loops',
+              'ramp_s', 'yaw_rate', 'yaw_ramp_s', 'step_hold', 'step_transition', 'distance', 'cruise_speed', 'accel',
+              'heading_deg', 'turn_time', 'dwell', 'center_e', 'center_n', 'radius', 'direction',
+              'depot_e', 'depot_n', 'carry_aft', 'grab_height', 'drop_height', 'standoff', 'alert_time')   # NaN = the profile's own default
 
 
 class SquareClient(Node):
     def __init__(self):
         super().__init__('ares_square_client')
-        self.declare_parameter('mission', 'hover')          # hover, square, est_hover, est_square, est_figure8, est_steps, est_out_and_back
+        self.declare_parameter('mission', 'hover')          # hover, square, orbit, delivery, est_hover, est_square, est_figure8, est_steps, est_out_and_back
         self.declare_parameter('cmd_topic', '/cmd/setpoint_safe')
         # Profile parameters: NaN / '' = "use the profile's own default" (see ares_offboard/profiles.py), anything else overrides it.
-        for k in ('height', 'takeoff_duration', 'hover_time', 'square_side', 'speed', 'settle_time', 'yaw', 'amplitude', 'period',
-                  'loops', 'ramp_s', 'yaw_rate', 'yaw_ramp_s', 'step_hold', 'step_transition', 'distance', 'cruise_speed', 'accel',
-                  'heading_deg', 'turn_time', 'dwell'):
+        for k in NUM_PARAMS:
             self.declare_parameter(k, float('nan'))
         self.declare_parameter('step_heights', '')
-        self.declare_parameter('feedforward', 'auto')     # auto = on for est_* profiles; true/false to force. Sends the profile velocity too.
+        self.declare_parameter('feedforward', 'auto')     # auto = on for est_* profiles, orbit and delivery; true/false to force. Sends the profile velocity too.
         g = lambda n: self.get_parameter(n).value
         self.mission = g('mission')
         over = {}
-        for k in ('height', 'takeoff_duration', 'hover_time', 'square_side', 'speed', 'settle_time', 'yaw', 'amplitude', 'period', 'loops',
-                  'ramp_s', 'yaw_rate', 'yaw_ramp_s', 'step_hold', 'step_transition', 'distance', 'cruise_speed', 'accel',
-                  'heading_deg', 'turn_time', 'dwell'):
+        for k in NUM_PARAMS:
             if not math.isnan(float(g(k))):
                 over[k] = float(g(k))
         if g('step_heights'):
@@ -63,10 +63,11 @@ class SquareClient(Node):
             raise ValueError('distance must be <= 200 m and cruise_speed <= 5 m/s')
         self.profile = profiles.build(self.mission, **over)
         ff = str(g('feedforward')).lower()
-        self.feedforward = self.mission.startswith('est_') if ff == 'auto' else ff in ('true', '1', 'yes')
+        self.feedforward = (self.mission.startswith('est_') or self.mission in ('orbit', 'delivery')) if ff == 'auto' else ff in ('true', '1', 'yes')
         self.plan_duration = self.profile.duration
 
         self.pub = self.create_publisher(Setpoint, g('cmd_topic'), 10)
+        self.seg_pub = self.create_publisher(String, '/mission/segment', 10)   # current segment name, 5 Hz; sim-side helpers (payload_actor) react to it
         self.create_subscription(Odometry, '/state/odom', self._on_odom, 10)
         self.create_subscription(String, '/bridge/state', self._on_bridge,
                                  QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
@@ -75,6 +76,7 @@ class SquareClient(Node):
         self._t_flight = None
         self._t_wait = time.monotonic()
         self._last_seg = ''
+        self._tick_n = 0
         self.done = False
         self.exit_code = 0
         self.create_timer(1.0 / RATE_HZ, self._tick, clock=Clock(clock_type=ClockType.STEADY_TIME))
@@ -135,6 +137,9 @@ class SquareClient(Node):
             span = min(t + dt, self.plan_duration) - max(t - dt, 0.0)
             vel = [(b[i] - a[i]) / span for i in range(3)] if span > 0 else [0.0, 0.0, 0.0]
         self._publish(e0 + e, n0 + n, u0 + u, yaw, vel)
+        if self._tick_n % 4 == 0:
+            self.seg_pub.publish(String(data=seg))
+        self._tick_n += 1
         if t >= self.plan_duration:
             self.get_logger().info('Mission finished: stopping setpoints; the bridge will land.')
             self.done = True

@@ -29,3 +29,10 @@ sim/models/ares_mars_terrain/meshes/*.obj
 # Recorded datasets (re-create with scripts/record_dataset.sh all)
 datasets/*
 !datasets/README.md
+
+# OpenVINS build workspace (rebuild per SETUP_LOG.md "Real VIO: OpenVINS"; local patches live in sim/openvins/)
+ov_ws/
+videos/
+
+# ESKF replay outputs (re-create with python3 -m ekf_lab.run_eskf); plots and the results table are kept
+ekf_lab/results/*.npz

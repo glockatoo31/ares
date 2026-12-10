@@ -30,3 +30,13 @@ names:                    # Gazebo topics and frame ids (realsense2_camera namin
   gz_prefix: /ares/camera
   frame_prefix: camera
   ros_prefix: /camera/camera   # realsense2_camera default (namespace 'camera' + name 'camera')
+chase:                    # third-person camera rigidly fixed to the airframe, for promo videos (NOT bridged to ROS by default, so it costs nothing
+                          # unless a bridge subscribes: Gazebo only renders a camera that has subscribers). See run_delivery_video.sh.
+  xyz: [-3.2, 0.0, 1.4]   # behind and above base_link (FLU)
+  pitch_rad: 0.45         # nose-down; looks at a point ~0.2 m below the drone
+  width: 1280
+  height: 720
+  rate_hz: 30
+  hfov_deg: 75.0
+  topic: /ares/chase/image_raw
+

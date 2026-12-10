@@ -1,0 +1,12 @@
+# Extra ROS <-> Gazebo bridges for the delivery video (started by sim/tools/delivery_support.sh, not part of the normal camera demo).
+# The chase camera only renders while something subscribes to it, so it costs nothing in other runs.
+- ros_topic_name: /chase/image_raw
+  gz_topic_name: /ares/chase/image_raw
+  ros_type_name: sensor_msgs/msg/Image
+  gz_type_name: gz.msgs.Image
+  direction: GZ_TO_ROS
+- ros_topic_name: /mission/segment
+  gz_topic_name: /mission/segment
+  ros_type_name: std_msgs/msg/String
+  gz_type_name: gz.msgs.StringMsg
+  direction: ROS_TO_GZ

@@ -1,0 +1,33 @@
+  warnings.warn("Unable to import Axes3D. This may be due to multiple versions of "
+| run | ESKF horiz RMS [m] | PX4 horiz RMS [m] | ESKF horiz max [m] | PX4 horiz max [m] | ESKF yaw RMS [deg] | PX4 yaw RMS [deg] | ESKF z RMS [m] | pos NEES (3 = honest) | VIO rejected |
+|---|---|---|---|---|---|---|---|---|---|
+| figure8_noisy | 0.134 | 0.140 | 0.223 | 0.228 | 0.41 | 0.28 | 0.062 | 595.6 | 9 |
+| figure8_perfect | 0.011 | 0.033 | 0.037 | 0.108 | 0.03 | 0.17 | 0.001 | 3.9 | 0 |
+| hover_noisy | 0.099 | 0.105 | 0.138 | 0.167 | 0.56 | 0.46 | 0.059 | 365.1 | 0 |
+| hover_perfect | 0.002 | 0.008 | 0.008 | 0.029 | 0.01 | 0.12 | 0.001 | 0.1 | 0 |
+| out_and_back_noisy | 0.103 | 0.112 | 0.244 | 0.248 | 0.41 | 0.57 | 0.102 | 607.6 | 0 |
+| out_and_back_perfect | 0.004 | 0.018 | 0.012 | 0.059 | 0.02 | 0.22 | 0.001 | 0.7 | 0 |
+| square_noisy | 0.078 | 0.089 | 0.191 | 0.231 | 0.58 | 0.21 | 0.082 | 363.9 | 0 |
+| square_perfect | 0.011 | 0.028 | 0.023 | 0.079 | 0.01 | 0.12 | 0.001 | 4.0 | 0 |
+| steps_noisy | 0.120 | 0.123 | 0.223 | 0.237 | 0.26 | 0.17 | 0.078 | 562.4 | 0 |
+| steps_perfect | 0.001 | 0.006 | 0.009 | 0.029 | 0.01 | 0.10 | 0.001 | 0.1 | 0 |
+figure8_noisy: bias err gyro 0.0010 (true 0.0073) rad/s, accel 0.016 (true 0.080) m/s^2; accepted {'lidar': 5214, 'depth_range': 3107, 'vio': 3049} rejected {'lidar': 8, 'depth_range': 26, 'vio': 9} mean NIS {'lidar': 0.2433292285897942, 'depth_range': 0.18299865473116494, 'vio': 1.1227343319715368}
+figure8_perfect: bias err gyro 0.0004 (true 0.0000) rad/s, accel 0.008 (true 0.000) m/s^2; accepted {'lidar': 5048, 'depth_range': 3028, 'vio': 3028} rejected {'lidar': 0, 'depth_range': 0, 'vio': 0} mean NIS {'lidar': 6.827187708883041e-05, 'depth_range': 0.0007099469109020902, 'vio': 0.19184528653576088}
+hover_noisy: bias err gyro 0.0008 (true 0.0073) rad/s, accel 0.012 (true 0.086) m/s^2; accepted {'lidar': 3955, 'depth_range': 2351, 'vio': 2301} rejected {'lidar': 6, 'depth_range': 25, 'vio': 0} mean NIS {'lidar': 0.3372319949454671, 'depth_range': 0.18822257906088863, 'vio': 0.9862118437334644}
+hover_perfect: bias err gyro 0.0001 (true 0.0000) rad/s, accel 0.002 (true 0.000) m/s^2; accepted {'lidar': 4008, 'depth_range': 2404, 'vio': 2404} rejected {'lidar': 0, 'depth_range': 0, 'vio': 0} mean NIS {'lidar': 6.6291432228879e-05, 'depth_range': 0.0002688755991961248, 'vio': 0.005144541588442242}
+out_and_back_noisy: bias err gyro 0.0009 (true 0.0072) rad/s, accel 0.011 (true 0.074) m/s^2; accepted {'lidar': 5740, 'depth_range': 3608, 'vio': 3570} rejected {'lidar': 335, 'depth_range': 37, 'vio': 0} mean NIS {'lidar': 0.9714847611112751, 'depth_range': 0.2528108334580602, 'vio': 1.024268425024564}
+out_and_back_perfect: bias err gyro 0.0003 (true 0.0000) rad/s, accel 0.015 (true 0.000) m/s^2; accepted {'lidar': 6120, 'depth_range': 3671, 'vio': 3671} rejected {'lidar': 0, 'depth_range': 0, 'vio': 0} mean NIS {'lidar': 0.017501515119595638, 'depth_range': 0.7404831942858457, 'vio': 0.04915521896440889}
+square_noisy: bias err gyro 0.0009 (true 0.0074) rad/s, accel 0.013 (true 0.077) m/s^2; accepted {'lidar': 4163, 'depth_range': 2558, 'vio': 2513} rejected {'lidar': 151, 'depth_range': 30, 'vio': 0} mean NIS {'lidar': 0.543787450755542, 'depth_range': 0.15725091946583586, 'vio': 1.082332484363736}
+square_perfect: bias err gyro 0.0004 (true 0.0000) rad/s, accel 0.016 (true 0.000) m/s^2; accepted {'lidar': 4132, 'depth_range': 2365, 'vio': 2478} rejected {'lidar': 0, 'depth_range': 113, 'vio': 0} mean NIS {'lidar': 0.010986334667151869, 'depth_range': 0.2026226532821703, 'vio': 0.16353518990176166}
+steps_noisy: bias err gyro 0.0009 (true 0.0072) rad/s, accel 0.012 (true 0.073) m/s^2; accepted {'lidar': 5214, 'depth_range': 3102, 'vio': 3058} rejected {'lidar': 9, 'depth_range': 32, 'vio': 0} mean NIS {'lidar': 0.37460161587588714, 'depth_range': 0.23474469684168606, 'vio': 1.0274670204312677}
+steps_perfect: bias err gyro 0.0001 (true 0.0000) rad/s, accel 0.001 (true 0.000) m/s^2; accepted {'lidar': 5311, 'depth_range': 3186, 'vio': 3186} rejected {'lidar': 0, 'depth_range': 0, 'vio': 0} mean NIS {'lidar': 4.1261273013332316e-05, 'depth_range': 0.00014347490404429994, 'vio': 0.004199432213029552}
+plot: ekf_lab/results/figure8_noisy_eskf.png
+plot: ekf_lab/results/figure8_perfect_eskf.png
+plot: ekf_lab/results/hover_noisy_eskf.png
+plot: ekf_lab/results/hover_perfect_eskf.png
+plot: ekf_lab/results/out_and_back_noisy_eskf.png
+plot: ekf_lab/results/out_and_back_perfect_eskf.png
+plot: ekf_lab/results/square_noisy_eskf.png
+plot: ekf_lab/results/square_perfect_eskf.png
+plot: ekf_lab/results/steps_noisy_eskf.png
+plot: ekf_lab/results/steps_perfect_eskf.png

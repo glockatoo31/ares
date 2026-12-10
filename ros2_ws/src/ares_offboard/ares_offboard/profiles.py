@@ -28,7 +28,18 @@ DATASET_DEFAULTS = {
     'est_out_and_back': dict(height=5.0, takeoff_duration=5.0, hover_time=2.0, distance=50.0, cruise_speed=2.0, accel=0.5,
                              heading_deg=180.0, turn_time=6.0, dwell=2.0, settle_time=3.0),
 }
-ALL_NAMES = list(LEGACY_DEFAULTS) + list(DATASET_DEFAULTS)
+# Showcase flights (promo video etc.): not estimation experiments. Orbit centre defaults to "parth" (the astronaut in sim/worlds/ares_mars.sdf),
+# given relative to the START point (east, north), which is the world origin when the drone spawns on the pad.
+SHOWCASE_DEFAULTS = {
+    'orbit': dict(height=5.5, takeoff_duration=6.0, hover_time=3.0, center_e=4.8, center_n=1.4, radius=5.0,
+                  cruise_speed=1.5, accel=0.4, loops=1, direction=1.0, settle_time=3.0),
+}
+# 'delivery': base -> medpack depot (pedestal, sim/worlds/ares_mars.sdf) -> Parth, then home. All heights are relative to the start (ground is flat, z = 0,
+# everywhere on this route). carry_aft = how far BEHIND base_link the pack hangs (sim/tools/payload_actor.py spawns it there, clear of the skids and the
+# downward lidar). grab_height / drop_height are the base_link heights that put the pack on the pedestal (centre 0.50 m world) / 0.25 m above the ground.
+SHOWCASE_DEFAULTS['delivery'] = dict(height=3.5, takeoff_duration=5.0, alert_time=5.0, depot_e=-11.0, depot_n=-5.0, center_e=4.8, center_n=1.4,
+                                     carry_aft=0.25, grab_height=0.57, drop_height=0.37, standoff=1.8, cruise_speed=1.6, settle_time=2.0)
+ALL_NAMES = list(LEGACY_DEFAULTS) + list(DATASET_DEFAULTS) + list(SHOWCASE_DEFAULTS)
 
 
 class Profile:
@@ -112,6 +123,9 @@ def build(name, **overrides):
         return Profile(name, trajectory.total_duration(plan),
                        lambda t: (lambda sp: (sp[0], sp[1], yaw))(trajectory.sample(plan, t)),
                        f'legacy {name}: takeoff, hover {p["hover_time"]} s' + (f', square {p["square_side"]} m at {p["speed"]} m/s' if name == 'square' else ''))
+    if name in SHOWCASE_DEFAULTS:
+        p = dict(SHOWCASE_DEFAULTS[name]); p.update(overrides)
+        return {'orbit': _orbit, 'delivery': _delivery}[name](name, p)
     if name not in DATASET_DEFAULTS:
         raise ValueError(f'unknown mission {name!r}; choose from {ALL_NAMES}')
     p = dict(DATASET_DEFAULTS[name]); p.update(overrides)
@@ -196,3 +210,91 @@ def _est_out_and_back(name, p):
     tl.add('settle', p['settle_time'], _hold((0, 0, h), hd + math.pi))
     return Profile(name, tl.duration, tl,
                    f'{D} m out along heading {p["heading_deg"]} deg at {v} m/s (trapezoid, accel {a}), turn {turn} s, back; constant height {h} m')
+
+
+def _orbit(name, p):
+    """Circle a point of interest with the nose (and so the camera) pointing at it the whole way round.
+
+    takeoff (facing the centre) -> hover -> approach along the radial line to the circle -> `loops` laps at `cruise_speed`
+    (trapezoid arc length, so it eases in and out) -> return to the start point -> settle. direction +1 = counter-clockwise seen from above.
+    The camera is pitched 45 deg down (sim/camera_spec.yaml), so the default height 5.5 m / radius 5 m puts a 1.8 m person mid-frame.
+    """
+    h, R, v, a, loops = p['height'], p['radius'], p['cruise_speed'], p['accel'], p['loops']
+    ce, cn = p['center_e'], p['center_n']
+    d = 1.0 if p['direction'] >= 0 else -1.0
+    if R < 1.5 or v <= 0 or a <= 0 or loops <= 0:
+        raise ValueError('orbit needs radius >= 1.5 m, cruise_speed > 0, accel > 0, loops > 0')
+    if math.hypot(ce, cn) < 0.5:
+        raise ValueError('orbit centre is on top of the start point; set center_e / center_n')
+    a0 = math.atan2(-cn, -ce)                         # bearing of the start point as seen from the centre
+    yaw0 = math.atan2(cn, ce)                         # facing the centre from the start point (= a0 + pi)
+    top, p0 = (0.0, 0.0, h), (ce + R * math.cos(a0), cn + R * math.sin(a0), h)
+    dist = math.dist(top, p0)
+    s_fn, t_lap = _trapezoid(2 * math.pi * R * loops, v, a)
+
+    def lap(t):
+        phi = d * s_fn(t) / R                        # signed angle travelled
+        th = a0 + phi
+        return (ce + R * math.cos(th), cn + R * math.sin(th), h), yaw0 + phi   # yaw continuous (unwrapped), nose to the centre
+
+    tl = _Timeline()
+    _takeoff(tl, h, p['takeoff_duration'], yaw0)
+    tl.add('hover', p['hover_time'], _hold(top, yaw0))
+    if dist > 0.2:
+        tl.add('approach', max(3.0, dist), _move(top, p0, max(3.0, dist), yaw0))
+    tl.add('orbit', t_lap, lap)
+    yaw_end = yaw0 + d * 2 * math.pi * loops
+    if dist > 0.2:
+        tl.add('return', max(3.0, dist), _move(p0, top, max(3.0, dist), yaw_end))
+    tl.add('settle', p['settle_time'], _hold(top, yaw_end))
+    return Profile(name, tl.duration, tl, f'orbit {loops:g} lap(s) of radius {R} m around ({ce}, {cn}) at {h} m, {v} m/s, camera on the centre')
+
+
+def _move_yaw(a, b, d, ya, yb):
+    return lambda t: (_lerp(a, b, _smooth(t / d)), ya + (yb - ya) * _smooth(t / d))
+
+
+def _delivery(name, p):
+    """Medpack delivery: alert on the pad -> takeoff -> fly to the depot -> turn to face Parth -> descend -> grab -> lift -> fly to Parth -> lower -> release
+    -> climb, turn home -> return -> settle (the bridge then lands on the pad).
+
+    Segment names are published by the mission client on /mission/segment; sim/tools/payload_actor.py reacts to 'alert' (Parth's emergency starts),
+    'grab' (pack attached under the drone) and 'release' (pack let go). Positions are set-points for PX4; nothing here is control-law math.
+    """
+    h, cs = p['height'], p['cruise_speed']
+    de, dn, pe, pn, aft = p['depot_e'], p['depot_n'], p['center_e'], p['center_n'], p['carry_aft']
+    if min(h, cs) <= 0 or p['grab_height'] <= 0 or p['drop_height'] <= 0 or p['standoff'] < 1.0:
+        raise ValueError('delivery needs height, cruise_speed, grab_height, drop_height > 0 and standoff >= 1 m')
+    if math.hypot(de, dn) < 3.0 or math.hypot(pe - de, pn - dn) < 4.0:
+        raise ValueError('depot must be >= 3 m from the base and >= 4 m from Parth')
+    unwrap = lambda target, ref: ref + math.remainder(target - ref, 2 * math.pi)
+    psi_d = math.atan2(dn, de)                                   # base -> depot bearing (nose to the depot on the way out)
+    psi_p = unwrap(math.atan2(pn - dn, pe - de), psi_d)           # depot -> Parth bearing (nose to Parth for the grab, the flight and the drop)
+    ux, uy = math.cos(psi_p), math.sin(psi_p)
+    grab_xy = (de + aft * ux, dn + aft * uy)                      # pack hangs `aft` behind base_link, so base_link sits `aft` ahead of the pack
+    drop_xy = (pe - p['standoff'] * ux, pn - p['standoff'] * uy)
+    psi_home = unwrap(math.atan2(-drop_xy[1], -drop_xy[0]), psi_p)
+    top_grab, top_drop = (*grab_xy, h), (*drop_xy, h)
+    low_grab, low_drop = (*grab_xy, p['grab_height']), (*drop_xy, p['drop_height'])
+    home = (0.0, 0.0, h)
+    leg = lambda a, b: max(4.0, math.dist(a, b) / cs)
+    tl = _Timeline()
+    tl.add('alert', p['alert_time'], _hold((0.0, 0.0, 0.0), psi_d))                       # on the pad, props idling: distress call received
+    tl.add('takeoff', p['takeoff_duration'], _move((0, 0, 0), home, p['takeoff_duration'], psi_d))
+    t1 = leg(home, top_grab)
+    tl.add('to_depot', t1, _move(home, top_grab, t1, psi_d))
+    tl.add('align', 6.0, _move_yaw(top_grab, top_grab, 6.0, psi_d, psi_p))
+    tl.add('descend', 5.0, _move(top_grab, low_grab, 5.0, psi_p))
+    tl.add('grab_settle', 2.0, _hold(low_grab, psi_p))
+    tl.add('grab', 4.0, _hold(low_grab, psi_p))              # long enough for the pack to be spawned and welded before the lift
+    tl.add('lift', 5.0, _move(low_grab, top_grab, 5.0, psi_p))
+    t2 = leg(top_grab, top_drop)
+    tl.add('to_parth', t2, _move(top_grab, top_drop, t2, psi_p))
+    tl.add('lower', 5.0, _move(top_drop, low_drop, 5.0, psi_p))
+    tl.add('release_settle', 1.5, _hold(low_drop, psi_p))
+    tl.add('release', 3.0, _hold(low_drop, psi_p))
+    tl.add('climb', 6.0, _move_yaw(low_drop, top_drop, 6.0, psi_p, psi_home))
+    t3 = leg(top_drop, home)
+    tl.add('return', t3, _move(top_drop, home, t3, psi_home))
+    tl.add('settle', p['settle_time'], _hold(home, psi_home))
+    return Profile(name, tl.duration, tl, f'delivery: base -> depot ({de}, {dn}) -> Parth ({pe}, {pn}) -> base, cruise {h} m at {cs} m/s, pack {aft} m behind the drone')
