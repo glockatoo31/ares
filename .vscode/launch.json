@@ -1,0 +1,14 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "tools_demo (hover_noisy)",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "ekf_lab.examples.tools_demo",
+      "args": ["datasets/hover_noisy.npz"],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal"
+    }
+  ]
+}

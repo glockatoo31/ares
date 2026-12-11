@@ -397,6 +397,7 @@ IMU (/sim/sensors/imu) + single-point lidar (/sim/sensors/range_down) ─┐
 - **Cross-dissolve / push-in**: a short fade between shots / a slow zoom on a shot; avoid dissolving between two shots that show the same subject large (looks like a double exposure).
 - **Terrain state / re-propagation / reset Jacobian**: see Stage 11 "reference ESKF": ground height estimated by the filter; replaying buffered IMU after a delayed update; the covariance correction after injecting an attitude error.
 - **As-built design document**: describes what the code does now, and says separately what is missing or untested; `docs/GNC_DESIGN.md` is the GNC one. Its diagrams are **Mermaid**, text blocks that GitHub and VS Code (with a Mermaid preview) draw as flowcharts and state machines.
+- **Git remote / `gh` CLI**: a remote is the copy of the repo you push to (`origin` on GitHub); `gh repo create --private` makes one. In WSL, git can borrow the Windows GitHub login through `gh.exe auth git-credential` as its credential helper. Ignored files (datasets, build trees) are not pushed.
 
 ## Suggested weekly rhythm
 
